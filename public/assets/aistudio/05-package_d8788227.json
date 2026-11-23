@@ -1,0 +1,19 @@
+{
+  "name": "boteh-backend",
+  "version": "12.0.0",
+  "description": "بک‌اند سایت بوته — API کلید/مقدار روی MongoDB (لیارا)، با همگام‌سازی آفلاین و ارسال پیامک",
+  "main": "server.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "mongodb": "^6.8.0"
+  }
+}

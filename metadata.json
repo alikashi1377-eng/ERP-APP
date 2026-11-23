@@ -1,0 +1,6 @@
+{
+  "name": "بوته | مدیریت انبار و سفارش",
+  "description": "سامانه مدیریت انبار، سفارش‌های مرکزی و اطلاع‌رسانی پیامکی بوته (سازگار با لیارا)",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
