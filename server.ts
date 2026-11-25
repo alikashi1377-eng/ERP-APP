@@ -6,6 +6,14 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { createServer as createViteServer } from "vite";
+import { MongoClient, Collection, Db } from "mongodb";
+import {
+  resolveMongoConfig,
+  rankCandidateDatabases,
+  summarizeInventoryValue,
+  sanitizeMongoError,
+  CandidateDbStats,
+} from "./src/utils/mongoConfig.ts";
 import {
   LOCATIONS,
   ROLES,
@@ -24,20 +32,28 @@ import {
   OrderRecord,
   InventoryItem,
 } from "./src/utils/botehLogic.ts";
+import {
+  CustomFinanceAccess,
+  getFinancePermissions,
+  filterFinanceForRole,
+  mergeFinanceWriteForRole,
+  resolveFinanceState,
+  sanitizeCustomFinanceAccess,
+} from "./src/utils/financeLogic.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
-const MONGODB_URI = process.env.MONGODB_URI || "";
-const DB_NAME = process.env.DB_NAME || "boteh";
+const MONGO_CFG = resolveMongoConfig(process.env, "boteh");
+const MONGODB_URI = MONGO_CFG.uri;
 const COLLECTION_NAME = "boteh_data";
 const ALLOWED_ORIGIN = process.env.ALLOWED_ORIGIN || "*";
 const SESSION_SECRET = process.env.SESSION_SECRET || "boteh-dev-session-secret-key-2026";
 const BOOTSTRAP_MANAGER_CODE = process.env.BOOTSTRAP_MANAGER_CODE || "admin";
 const BOOTSTRAP_MANAGER_PASSWORD = process.env.BOOTSTRAP_MANAGER_PASSWORD || "admin123";
 const SESSION_TTL_MS = 1000 * 60 * 60 * 12;
-const VERSION = "v13.7";
+const VERSION = "v13.10";
 
 /* ----------------------------- SMS config ----------------------------- */
 const SMS_PROVIDER = String(process.env.SMS_PROVIDER || "melipayamak").trim().toLowerCase();
@@ -76,6 +92,7 @@ const KEY_WASTE_LOG = "boteh-waste-log";
 const KEY_AUDIT_LOG = "boteh-audit-log";
 const KEY_BRAND_CONFIG = "boteh-brand-config";
 const KEY_HR_DATA = "boteh-hr-data";
+const KEY_FINANCE_DATA = "boteh-finance-data";
 
 const DEFAULT_SMS_SETTINGS = {
   enabled: true,
@@ -97,7 +114,7 @@ const DEFAULT_SMS_SETTINGS = {
   },
 };
 
-/* ------------------------- Storage Layer (Mongo + Local Fallback) ------------------------- */
+/* ------------------------- Storage Layer (Real MongoDB + Dev Local Fallback) ------------------------- */
 const LOCAL_STORE_PATH = path.resolve(__dirname, ".boteh-local-db.json");
 let memoryStore: Record<string, { value: string; updatedAt: number }> = {};
 
@@ -117,14 +134,144 @@ function saveLocalStore() {
     // ignore
   }
 }
-loadLocalStore();
+
+interface BotehKvDoc {
+  key: string;
+  value: string;
+  updatedAt: number;
+}
+
+let mongoClient: MongoClient | null = null;
+let mongoDb: Db | null = null;
+let mongoCollection: Collection<BotehKvDoc> | null = null;
+let activeDbName = MONGO_CFG.explicitDbName || MONGO_CFG.uriDbName || MONGO_CFG.defaultDbName;
+let connectPromise: Promise<Collection<BotehKvDoc>> | null = null;
+const IS_PRODUCTION = process.env.NODE_ENV === "production";
+let useDevLocalFallback = !MONGODB_URI;
+let lastMongoError = "";
+
+function resetMongoState() {
+  mongoCollection = null;
+  mongoDb = null;
+  connectPromise = null;
+}
+
+async function connectMongoDB(): Promise<Collection<BotehKvDoc>> {
+  if (!MONGODB_URI) {
+    throw new Error("mongodb_uri_missing");
+  }
+  if (mongoCollection) return mongoCollection;
+  if (connectPromise) return connectPromise;
+
+  connectPromise = (async () => {
+    const cli = new MongoClient(MONGODB_URI, {
+      serverSelectionTimeoutMS: IS_PRODUCTION ? 10000 : 2500,
+      connectTimeoutMS: IS_PRODUCTION ? 10000 : 2500,
+      socketTimeoutMS: 45000,
+      maxPoolSize: 20,
+    });
+    cli.on("error", (err) => {
+      lastMongoError = sanitizeMongoError(err);
+      if (mongoClient === cli) resetMongoState();
+    });
+    try {
+      await cli.connect();
+      let chosenDb = MONGO_CFG.explicitDbName;
+      if (!chosenDb) {
+        const candidateNames = Array.from(
+          new Set([MONGO_CFG.defaultDbName, MONGO_CFG.uriDbName].filter(Boolean))
+        );
+        const candidates: CandidateDbStats[] = [];
+        for (const dbName of candidateNames) {
+          try {
+            const docs = await cli
+              .db(dbName)
+              .collection<BotehKvDoc>(COLLECTION_NAME)
+              .find({}, { projection: { _id: 0, key: 1, value: 1, updatedAt: 1 } })
+              .limit(100)
+              .toArray();
+            let nonZeroInventoryItems = 0;
+            let totalInventoryItems = 0;
+            let hasUsers = false;
+            let hasOrders = false;
+            let latestUpdatedAt = 0;
+            for (const d of docs) {
+              if (d.updatedAt && d.updatedAt > latestUpdatedAt) latestUpdatedAt = d.updatedAt;
+              if (d.key === KEY_USERS) hasUsers = true;
+              if (d.key === KEY_ORDERS) hasOrders = true;
+              if (d.key === "boteh-inventory-items" || d.key.startsWith("boteh-inventory-items:")) {
+                const s = summarizeInventoryValue(d.value);
+                nonZeroInventoryItems += s.nonZeroItems;
+                totalInventoryItems += s.totalItems;
+              }
+            }
+            candidates.push({
+              dbName,
+              docsCount: docs.length,
+              nonZeroInventoryItems,
+              totalInventoryItems,
+              hasUsers,
+              hasOrders,
+              latestUpdatedAt,
+            });
+          } catch {
+            // ignore inaccessible db
+          }
+        }
+        chosenDb = rankCandidateDatabases(candidates, {
+          explicitDbName: MONGO_CFG.explicitDbName,
+          uriDbName: MONGO_CFG.uriDbName,
+          defaultDbName: MONGO_CFG.defaultDbName,
+        });
+      }
+      const db = cli.db(chosenDb);
+      await db.command({ ping: 1 });
+      const col = db.collection<BotehKvDoc>(COLLECTION_NAME);
+      await col.createIndex({ key: 1 }, { unique: true });
+
+      cli.on("close", () => {
+        if (mongoClient === cli) resetMongoState();
+      });
+
+      mongoClient = cli;
+      mongoDb = db;
+      mongoCollection = col;
+      activeDbName = chosenDb;
+      useDevLocalFallback = false;
+      lastMongoError = "";
+      const docsCount = await col.countDocuments();
+      console.log(
+        `✅ MongoDB connected (env: ${MONGO_CFG.envVar}, db: ${activeDbName}, collection: ${COLLECTION_NAME}, docs: ${docsCount})`
+      );
+      return col;
+    } catch (err) {
+      lastMongoError = sanitizeMongoError(err);
+      resetMongoState();
+      try {
+        await cli.close();
+      } catch {
+        // ignore
+      }
+      throw err;
+    }
+  })();
+
+  return connectPromise;
+}
+
+if (!MONGODB_URI || !IS_PRODUCTION) {
+  loadLocalStore();
+}
 
 function ensureInitialDemoData() {
+  if (MONGODB_URI && IS_PRODUCTION) return;
   if (!memoryStore[KEY_USERS]) {
     const ceoPass = hashPassword("123456");
     const mgrPass = hashPassword("123456");
     const staffPass = hashPassword("123456");
     const centralPass = hashPassword("123456");
+    const accPass = hashPassword("123456");
+    const cashierPass = hashPassword("123456");
     const demoUsers = [
       {
         id: "user-ceo-1",
@@ -137,6 +284,18 @@ function ensureInitialDemoData() {
         passwordHash: ceoPass.hash,
         passwordSalt: ceoPass.salt,
         createdAt: Date.now() - 86400000 * 5,
+      },
+      {
+        id: "user-accountant-1",
+        code: "101",
+        name: "مهدی کریمی (مسئول مالی)",
+        role: "accountant",
+        location: "central",
+        active: true,
+        phone: "09131112233",
+        passwordHash: accPass.hash,
+        passwordSalt: accPass.salt,
+        createdAt: Date.now() - 86400000 * 4,
       },
       {
         id: "user-mgr-b1",
@@ -163,6 +322,18 @@ function ensureInitialDemoData() {
         createdAt: Date.now() - 86400000 * 3,
       },
       {
+        id: "user-cashier-b1",
+        code: "202",
+        name: "نگین شریفی (صندوقدار شعبه ۱)",
+        role: "cashier",
+        location: "branch1",
+        active: true,
+        phone: "09134445566",
+        passwordHash: cashierPass.hash,
+        passwordSalt: cashierPass.salt,
+        createdAt: Date.now() - 86400000 * 3,
+      },
+      {
         id: "user-staff-central",
         code: "300",
         name: "حسین رضایی (مسئول شعبه مرکزی)",
@@ -179,6 +350,53 @@ function ensureInitialDemoData() {
       value: JSON.stringify(demoUsers),
       updatedAt: Date.now(),
     };
+  } else {
+    try {
+      const existingUsers = JSON.parse(memoryStore[KEY_USERS].value || "[]");
+      if (Array.isArray(existingUsers)) {
+        let added = false;
+        if (!existingUsers.some((u: any) => u.code === "101")) {
+          const accPass = hashPassword("123456");
+          existingUsers.push({
+            id: "user-accountant-1",
+            code: "101",
+            name: "مهدی کریمی (مسئول مالی)",
+            role: "accountant",
+            location: "central",
+            active: true,
+            phone: "09131112233",
+            passwordHash: accPass.hash,
+            passwordSalt: accPass.salt,
+            createdAt: Date.now() - 86400000 * 4,
+          });
+          added = true;
+        }
+        if (!existingUsers.some((u: any) => u.code === "202")) {
+          const cashierPass = hashPassword("123456");
+          existingUsers.push({
+            id: "user-cashier-b1",
+            code: "202",
+            name: "نگین شریفی (صندوقدار شعبه ۱)",
+            role: "cashier",
+            location: "branch1",
+            active: true,
+            phone: "09134445566",
+            passwordHash: cashierPass.hash,
+            passwordSalt: cashierPass.salt,
+            createdAt: Date.now() - 86400000 * 3,
+          });
+          added = true;
+        }
+        if (added) {
+          memoryStore[KEY_USERS] = {
+            value: JSON.stringify(existingUsers),
+            updatedAt: Date.now(),
+          };
+        }
+      }
+    } catch {
+      // ignore malformed dev file
+    }
   }
   if (!memoryStore[KEY_ORDERS]) {
     const ts = new Date().toLocaleString("fa-IR", {
@@ -265,15 +483,53 @@ function ensureInitialDemoData() {
 ensureInitialDemoData();
 
 async function readValue(key: string, fallbackValue: string | null) {
+  if (MONGODB_URI && !useDevLocalFallback) {
+    try {
+      const col = await connectMongoDB();
+      const doc = await col.findOne({ key });
+      if (!doc) return { value: fallbackValue, updatedAt: 0, exists: false };
+      return { value: doc.value, updatedAt: doc.updatedAt || 0, exists: true };
+    } catch (err) {
+      if (IS_PRODUCTION) throw err;
+      useDevLocalFallback = true;
+      lastMongoError = sanitizeMongoError(err);
+    }
+  }
   const doc = memoryStore[key];
   if (!doc) return { value: fallbackValue, updatedAt: 0, exists: false };
   return { value: doc.value, updatedAt: doc.updatedAt || 0, exists: true };
 }
 async function writeValue(key: string, value: string) {
   const updatedAt = Date.now();
+  if (MONGODB_URI && !useDevLocalFallback) {
+    try {
+      const col = await connectMongoDB();
+      await col.updateOne({ key }, { $set: { key, value, updatedAt } }, { upsert: true });
+      return updatedAt;
+    } catch (err) {
+      if (IS_PRODUCTION) throw err;
+      useDevLocalFallback = true;
+      lastMongoError = sanitizeMongoError(err);
+    }
+  }
   memoryStore[key] = { value, updatedAt };
   saveLocalStore();
   return updatedAt;
+}
+async function deleteValue(key: string) {
+  if (MONGODB_URI && !useDevLocalFallback) {
+    try {
+      const col = await connectMongoDB();
+      await col.deleteOne({ key });
+      return;
+    } catch (err) {
+      if (IS_PRODUCTION) throw err;
+      useDevLocalFallback = true;
+      lastMongoError = sanitizeMongoError(err);
+    }
+  }
+  delete memoryStore[key];
+  saveLocalStore();
 }
 async function readJSON<T>(key: string, fallback: T): Promise<T> {
   const { value } = await readValue(key, null);
@@ -324,6 +580,7 @@ interface UserRecord {
   passwordSalt?: string;
   createdAt?: number;
   createdBy?: string;
+  financeAccess?: CustomFinanceAccess | null;
 }
 interface TokenPayload {
   sub: string;
@@ -384,6 +641,9 @@ function isCEO(u?: TokenPayload | null) {
 function isBranchManager(u?: TokenPayload | null) {
   return u?.role === "branch_manager";
 }
+function isAccountant(u?: TokenPayload | null) {
+  return u?.role === "accountant";
+}
 function canManageUsers(u?: TokenPayload | null) {
   return isCEO(u) || isBranchManager(u);
 }
@@ -404,6 +664,7 @@ function safeUser(u: UserRecord) {
     active: u.active !== false,
     mustChangePassword: !!u.mustChangePassword,
     phone: u.phone || "",
+    financeAccess: u.financeAccess?.enabled ? u.financeAccess : null,
   };
 }
 const maskPhone = (p?: string) => (p ? `****${String(p).slice(-4)}` : "");
@@ -435,28 +696,66 @@ async function saveUsers(users: UserRecord[]) {
   await withKeyLock(KEY_USERS, () => writeValue(KEY_USERS, JSON.stringify(users)));
 }
 
-function storageAllowedRead(key: string, u: TokenPayload) {
+async function getLiveFinanceAccess(
+  u: TokenPayload
+): Promise<CustomFinanceAccess | null> {
+  if (isCEO(u)) return null;
+  const users = await getUsers();
+  const rec = users.find((x) => x.id === u.sub);
+  return rec?.financeAccess?.enabled ? rec.financeAccess : null;
+}
+
+function storageAllowedRead(
+  key: string,
+  u: TokenPayload,
+  customFinanceAccess?: CustomFinanceAccess | null
+) {
   if (isCEO(u)) return true;
-  if (key === KEY_SMS_SETTINGS || key === KEY_CATALOG_META || key === KEY_BRAND_CONFIG || key === KEY_HR_DATA) return true;
+  if (key === KEY_FINANCE_DATA)
+    return getFinancePermissions(u.role, customFinanceAccess).canAccessFinance;
+  if (
+    key === KEY_SMS_SETTINGS ||
+    key === KEY_CATALOG_META ||
+    key === KEY_BRAND_CONFIG ||
+    key === KEY_HR_DATA
+  )
+    return true;
   if (key === KEY_WASTE_LOG || key === KEY_AUDIT_LOG) return true;
   if (key === KEY_SMS_LOG) return isBranchManager(u);
   if (key === KEY_ORDERS)
     return (
-      ["branch_manager", "staff"].includes(u.role) ||
+      ["branch_manager", "staff", "accountant", "cashier"].includes(u.role) ||
       u.location === "central" ||
       u.location === "warehouse"
     );
-  if (key.startsWith("boteh-inventory-items:")) return key.split(":")[1] === u.location;
+  if (key.startsWith("boteh-inventory-items:"))
+    return (
+      isAccountant(u) ||
+      getFinancePermissions(u.role, customFinanceAccess).canViewAllBranches ||
+      key.split(":")[1] === u.location
+    );
   if (key.startsWith("boteh-order-suggestions:")) return key.split(":")[1] === u.location;
   return false;
 }
-function storageAllowedWrite(key: string, u: TokenPayload) {
+function storageAllowedWrite(
+  key: string,
+  u: TokenPayload,
+  customFinanceAccess?: CustomFinanceAccess | null
+) {
   if (isCEO(u)) return true;
+  if (key === KEY_FINANCE_DATA)
+    return getFinancePermissions(u.role, customFinanceAccess).canAccessFinance;
   if (key === KEY_CATALOG_META) return isBranchManager(u);
-  if (key === KEY_WASTE_LOG || key === KEY_AUDIT_LOG || key === KEY_HR_DATA) return true;
+  if (key === KEY_WASTE_LOG || key === KEY_AUDIT_LOG || key === KEY_HR_DATA)
+    return true;
   if (key === KEY_BRAND_CONFIG || key === KEY_SMS_SETTINGS || key === KEY_SMS_LOG) return false;
   if (key === KEY_ORDERS) return u.role === "branch_manager" || u.location === "central";
-  if (key.startsWith("boteh-inventory-items:")) return key.split(":")[1] === u.location;
+  if (key.startsWith("boteh-inventory-items:"))
+    return (
+      isAccountant(u) ||
+      getFinancePermissions(u.role, customFinanceAccess).canViewAllBranches ||
+      key.split(":")[1] === u.location
+    );
   if (key.startsWith("boteh-order-suggestions:")) return key.split(":")[1] === u.location;
   return false;
 }
@@ -808,10 +1107,8 @@ app.use(
 
 /* --------------------------------- health ------------------------------ */
 app.get("/health", async (_req, res) => {
-  res.json({
-    ok: true,
+  const basePayload = {
     version: VERSION,
-    db: MONGODB_URI ? "mongodb" : "local-fallback",
     bootstrapConfigured:
       Boolean(BOOTSTRAP_MANAGER_CODE) && Boolean(BOOTSTRAP_MANAGER_PASSWORD),
     smsConfigured: smsConfigured(),
@@ -822,7 +1119,319 @@ app.get("/health", async (_req, res) => {
     patternsEnabled: Boolean(SMS_PROVIDER === "melipayamak"),
     patternMethod: MELIPAYAMAK_PATTERN_METHOD,
     patternOnlyForAuto: !SMS_ALLOW_PLAIN_AUTO,
+  };
+  if (MONGODB_URI) {
+    try {
+      const t0 = Date.now();
+      const col = await connectMongoDB();
+      if (mongoDb) await mongoDb.command({ ping: 1 });
+      const dbPingMs = Date.now() - t0;
+      const keys = await col
+        .find({}, { projection: { _id: 0, key: 1 } })
+        .toArray();
+      const keySet = new Set(keys.map((d) => d.key));
+      const inventoryLocationsCount = keys.filter((d) =>
+        String(d.key).startsWith("boteh-inventory-items:")
+      ).length;
+      return res.json({
+        ok: true,
+        ...basePayload,
+        db: "connected",
+        storageMode: "mongodb",
+        dbPingMs,
+        dbName: activeDbName,
+        uriDbName: MONGO_CFG.uriDbName || null,
+        dbEnvVar: MONGO_CFG.envVar,
+        collection: COLLECTION_NAME,
+        documentsCount: keys.length,
+        hasUsers: keySet.has(KEY_USERS),
+        hasOrders: keySet.has(KEY_ORDERS),
+        hasHrData: keySet.has(KEY_HR_DATA),
+        inventoryLocationsCount,
+      });
+    } catch (e) {
+      if (!IS_PRODUCTION) {
+        useDevLocalFallback = true;
+        const localKeys = Object.keys(memoryStore);
+        return res.json({
+          ok: true,
+          ...basePayload,
+          db: "local-fallback-dev",
+          storageMode: "local-fallback-dev",
+          dbConfigured: true,
+          dbEnvVar: MONGO_CFG.envVar,
+          dbName: activeDbName,
+          documentsCount: localKeys.length,
+          mongoNote: sanitizeMongoError(e),
+        });
+      }
+      return res.status(503).json({
+        ok: false,
+        ...basePayload,
+        db: "error",
+        storageMode: "mongodb",
+        dbConfigured: true,
+        dbEnvVar: MONGO_CFG.envVar,
+        dbName: activeDbName,
+        error: sanitizeMongoError(e),
+      });
+    }
+  }
+  const localKeys = Object.keys(memoryStore);
+  res.json({
+    ok: true,
+    ...basePayload,
+    db: "local-fallback",
+    storageMode: "local-fallback",
+    dbConfigured: false,
+    documentsCount: localKeys.length,
   });
+});
+
+/* -------- CEO-only DB Diagnostics & Inventory Recovery Endpoints -------- */
+const SYSTEM_DBS = new Set(["admin", "local", "config"]);
+const SAFE_IDENT_RE = /^[a-zA-Z0-9_.-]{1,64}$/;
+const SAFE_INV_KEY_RE =
+  /^(?:boteh-inventory-items(?::[a-zA-Z0-9_-]{1,32})?|boteh-backup-inventory:[a-zA-Z0-9_:-]{1,64})$/;
+const SAFE_LOC_RE = /^[a-zA-Z0-9_-]{1,32}$/;
+
+function parseInvKeyMeta(key: string) {
+  if (key === "boteh-inventory-items") {
+    return { isInventory: true, location: "legacy", isLegacy: true, isBackup: false };
+  }
+  if (key.startsWith("boteh-inventory-items:")) {
+    return {
+      isInventory: true,
+      location: key.slice("boteh-inventory-items:".length),
+      isLegacy: false,
+      isBackup: false,
+    };
+  }
+  if (key.startsWith("boteh-backup-inventory:")) {
+    const rest = key.slice("boteh-backup-inventory:".length);
+    return {
+      isInventory: true,
+      location: rest.split(":")[0] || "branch1",
+      isLegacy: false,
+      isBackup: true,
+    };
+  }
+  return { isInventory: false, location: "", isLegacy: false, isBackup: false };
+}
+
+app.get("/api/admin/db-diagnostics", auth, async (req, res) => {
+  if (!isCEO(req.user)) return res.status(403).json({ ok: false, error: "ceo_only" });
+  try {
+    if (MONGODB_URI && !useDevLocalFallback) {
+      await connectMongoDB();
+      if (mongoClient) {
+        const dbNames = new Set<string>([activeDbName, MONGO_CFG.defaultDbName]);
+        if (MONGO_CFG.uriDbName) dbNames.add(MONGO_CFG.uriDbName);
+        try {
+          const listed = await mongoClient.db().admin().listDatabases();
+          for (const d of listed.databases || []) {
+            if (d?.name && !SYSTEM_DBS.has(d.name)) dbNames.add(d.name);
+          }
+        } catch {
+          // ignore if restricted
+        }
+        const databases: any[] = [];
+        let activeInventoryKeys: any[] = [];
+        let activeDocsCount = 0;
+        let activeOrdersCount = 0;
+        for (const dbName of dbNames) {
+          if (SYSTEM_DBS.has(dbName)) continue;
+          const col = mongoClient.db(dbName).collection<BotehKvDoc>(COLLECTION_NAME);
+          const docs = await col
+            .find({}, { projection: { _id: 0, key: 1, value: 1, updatedAt: 1 } })
+            .limit(200)
+            .toArray();
+          const invKeys: any[] = [];
+          let nonZeroTotal = 0;
+          let hasUsers = false;
+          let hasOrders = false;
+          let ordersCount = 0;
+          for (const d of docs) {
+            if (d.key === KEY_USERS) hasUsers = true;
+            if (d.key === KEY_ORDERS) {
+              hasOrders = true;
+              try {
+                const p = JSON.parse(d.value || "[]");
+                if (Array.isArray(p)) ordersCount = p.length;
+              } catch {
+                // ignore
+              }
+            }
+            const meta = parseInvKeyMeta(d.key);
+            if (meta.isInventory) {
+              const s = summarizeInventoryValue(d.value);
+              invKeys.push({
+                key: d.key,
+                location: meta.location,
+                totalItems: s.totalItems,
+                nonZeroItems: s.nonZeroItems,
+                totalQuantity: s.totalQuantity,
+                updatedAt: d.updatedAt || 0,
+                isLegacy: meta.isLegacy,
+                isBackup: meta.isBackup,
+              });
+              if (!meta.isBackup) nonZeroTotal += s.nonZeroItems;
+            }
+          }
+          const isActive = dbName === activeDbName;
+          if (isActive) {
+            activeInventoryKeys = invKeys;
+            activeDocsCount = docs.length;
+            activeOrdersCount = ordersCount;
+          }
+          if (docs.length > 0 || isActive) {
+            databases.push({
+              dbName,
+              collection: COLLECTION_NAME,
+              docsCount: docs.length,
+              inventoryKeys: invKeys,
+              nonZeroInventoryItems: nonZeroTotal,
+              hasUsers,
+              hasOrders,
+              isActive,
+            });
+          }
+        }
+        return res.json({
+          ok: true,
+          version: VERSION,
+          dbName: activeDbName,
+          uriDbName: MONGO_CFG.uriDbName || null,
+          collection: COLLECTION_NAME,
+          storageMode: "mongodb",
+          documentsCount: activeDocsCount,
+          ordersCount: activeOrdersCount,
+          inventoryKeys: activeInventoryKeys,
+          databases,
+        });
+      }
+    }
+
+    // Local fallback diagnostics (dev preview)
+    const keys = Object.keys(memoryStore);
+    const invKeys: any[] = [];
+    let nonZeroTotal = 0;
+    let ordersCount = 0;
+    for (const k of keys) {
+      const entry = memoryStore[k];
+      if (k === KEY_ORDERS) {
+        try {
+          const p = JSON.parse(entry.value || "[]");
+          if (Array.isArray(p)) ordersCount = p.length;
+        } catch {
+          // ignore
+        }
+      }
+      const meta = parseInvKeyMeta(k);
+      if (meta.isInventory) {
+        const s = summarizeInventoryValue(entry.value);
+        invKeys.push({
+          key: k,
+          location: meta.location,
+          totalItems: s.totalItems,
+          nonZeroItems: s.nonZeroItems,
+          totalQuantity: s.totalQuantity,
+          updatedAt: entry.updatedAt || 0,
+          isLegacy: meta.isLegacy,
+          isBackup: meta.isBackup,
+        });
+        if (!meta.isBackup) nonZeroTotal += s.nonZeroItems;
+      }
+    }
+    res.json({
+      ok: true,
+      version: VERSION,
+      dbName: "local-dev",
+      uriDbName: MONGO_CFG.uriDbName || null,
+      collection: COLLECTION_NAME,
+      storageMode: "local-fallback",
+      documentsCount: keys.length,
+      ordersCount,
+      inventoryKeys: invKeys,
+      databases: [
+        {
+          dbName: "local-dev",
+          collection: COLLECTION_NAME,
+          docsCount: keys.length,
+          inventoryKeys: invKeys,
+          nonZeroInventoryItems: nonZeroTotal,
+          hasUsers: Boolean(memoryStore[KEY_USERS]),
+          hasOrders: Boolean(memoryStore[KEY_ORDERS]),
+          isActive: true,
+        },
+      ],
+    });
+  } catch (e) {
+    res.status(503).json({ ok: false, error: sanitizeMongoError(e) });
+  }
+});
+
+app.post("/api/admin/db-recover", auth, async (req, res) => {
+  if (!isCEO(req.user)) return res.status(403).json({ ok: false, error: "ceo_only" });
+  try {
+    const sourceDb = String(req.body?.sourceDb || "").trim();
+    const sourceCollection = String(req.body?.sourceCollection || "").trim();
+    const sourceKey = String(req.body?.sourceKey || "").trim();
+    const targetLocation = String(req.body?.targetLocation || "").trim();
+
+    if (
+      !SAFE_IDENT_RE.test(sourceDb) ||
+      SYSTEM_DBS.has(sourceDb) ||
+      !SAFE_IDENT_RE.test(sourceCollection) ||
+      !SAFE_INV_KEY_RE.test(sourceKey) ||
+      !SAFE_LOC_RE.test(targetLocation)
+    ) {
+      return res.status(400).json({ ok: false, error: "invalid_recovery_params" });
+    }
+
+    let rawValue: string | null = null;
+    if (MONGODB_URI && !useDevLocalFallback) {
+      await connectMongoDB();
+      if (mongoClient) {
+        const srcDoc = await mongoClient
+          .db(sourceDb)
+          .collection<BotehKvDoc>(sourceCollection)
+          .findOne({ key: sourceKey });
+        rawValue = srcDoc?.value ?? null;
+      }
+    } else {
+      rawValue = memoryStore[sourceKey]?.value ?? null;
+    }
+
+    if (!rawValue) return res.status(404).json({ ok: false, error: "source_not_found" });
+    const summary = summarizeInventoryValue(rawValue);
+    if (summary.totalItems === 0) {
+      return res.status(400).json({ ok: false, error: "source_inventory_empty" });
+    }
+
+    const targetKey = `boteh-inventory-items:${targetLocation}`;
+    await withKeyLock(targetKey, async () => {
+      const existing = await readValue(targetKey, null);
+      if (existing.exists && existing.value) {
+        const prevSum = summarizeInventoryValue(existing.value);
+        if (prevSum.nonZeroItems > 0) {
+          await writeValue(`boteh-backup-inventory:${targetLocation}`, existing.value);
+        }
+      }
+      await writeValue(targetKey, rawValue!);
+    });
+
+    res.json({
+      ok: true,
+      targetKey,
+      restoredItems: summary.totalItems,
+      nonZeroItems: summary.nonZeroItems,
+      totalQuantity: summary.totalQuantity,
+    });
+  } catch (e) {
+    console.error("db-recover error:", sanitizeMongoError(e));
+    res.status(503).json({ ok: false, error: "db_recover_failed" });
+  }
 });
 
 /* ------------------------- Liara Export Endpoints ------------------------- */
@@ -849,6 +1458,10 @@ app.get("/api/liara/zip/:target", (req, res) => {
       path: path.resolve(__dirname, "public/deploy-zips/boteh-backend.zip"),
       filename: "boteh-backend.zip",
     },
+    "boteh-backend-nolock.zip": {
+      path: path.resolve(__dirname, "public/deploy-zips/boteh-backend-nolock.zip"),
+      filename: "boteh-backend-nolock.zip",
+    },
     "boteh-frontend-v12.13.zip": {
       path: path.resolve(__dirname, "public/deploy-zips/boteh-frontend.zip"),
       filename: "boteh-frontend.zip",
@@ -859,6 +1472,7 @@ app.get("/api/liara/zip/:target", (req, res) => {
     return res.status(404).json({ ok: false, error: "zip_not_found" });
   }
   const buf = fs.readFileSync(info.path);
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   res.setHeader("Content-Type", "application/zip");
   res.setHeader("Content-Disposition", `attachment; filename="${info.filename}"`);
   res.setHeader("Content-Length", String(buf.length));
@@ -954,7 +1568,10 @@ app.post("/api/auth/login", async (req, res) => {
     const user = users.find((u) => u.code === code);
     if (!user || user.active === false)
       return res.status(401).json({ ok: false, error: "invalid_credentials" });
-    if (user.role !== role || (user.role !== "ceo" && user.location !== location))
+    if (
+      user.role !== role ||
+      (user.role !== "ceo" && user.location !== "all" && user.location !== location)
+    )
       return res.status(403).json({ ok: false, error: "wrong_role_or_location" });
     if (!user.passwordHash)
       return res.status(403).json({ ok: false, error: "password_not_set" });
@@ -1022,13 +1639,19 @@ app.post("/api/users", auth, async (req, res) => {
     const phone = phoneRaw ? normalizePhone(phoneRaw) : "";
     if (phoneRaw && !phone)
       return res.status(400).json({ ok: false, error: "invalid_phone" });
-    if (!code || !name || !ROLES[role] || !LOCATIONS[location] || tempPassword.length < 6)
+    if (
+      !code ||
+      !name ||
+      !ROLES[role] ||
+      (!LOCATIONS[location] && !(role === "accountant" && location === "all")) ||
+      tempPassword.length < 6
+    )
       return res.status(400).json({ ok: false, error: "invalid_user_data" });
     if (role === "ceo")
       return res.status(403).json({ ok: false, error: "cannot_create_ceo" });
     if (
       isBranchManager(req.user) &&
-      (location !== req.user!.location || role !== "staff")
+      (location !== req.user!.location || !["staff", "cashier"].includes(role))
     )
       return res.status(403).json({ ok: false, error: "branch_scope" });
     const users = await getUsers();
@@ -1097,6 +1720,20 @@ app.patch("/api/users/:id", auth, async (req, res) => {
         (LOCATIONS[req.body.location] || req.body.location === "all")
       )
         u.location = req.body.location;
+      if (req.body?.financeAccess !== undefined && u.role !== "ceo") {
+        u.financeAccess = sanitizeCustomFinanceAccess(req.body.financeAccess);
+      }
+    } else if (isBranchManager(req.user)) {
+      if (req.body?.financeAccess !== undefined) {
+        return res.status(403).json({ ok: false, error: "ceo_only_finance_access" });
+      }
+      if (
+        req.body?.role &&
+        ["staff", "cashier"].includes(req.body.role) &&
+        ["staff", "cashier"].includes(u.role)
+      ) {
+        u.role = req.body.role;
+      }
     }
     if (req.body?.resetPassword) {
       const hp = hashPassword(String(req.body.resetPassword));
@@ -1123,7 +1760,8 @@ app.delete("/api/users/:id", auth, async (req, res) => {
     if (!target) return res.status(404).json({ ok: false, error: "user_not_found" });
     if (
       isBranchManager(req.user) &&
-      (target.location !== req.user!.location || target.role !== "staff")
+      (target.location !== req.user!.location ||
+        !["staff", "cashier"].includes(target.role))
     )
       return res.status(403).json({ ok: false, error: "branch_scope" });
     if (target.role === "ceo")
@@ -1676,7 +2314,11 @@ app.post("/api/sms/send", auth, async (req, res) => {
 app.get("/api/storage/:key", auth, async (req, res) => {
   try {
     const key = req.params.key;
-    if (!storageAllowedRead(key, req.user!))
+    const liveFinanceAccess =
+      key === KEY_FINANCE_DATA || key.startsWith("boteh-inventory-items:")
+        ? await getLiveFinanceAccess(req.user!)
+        : null;
+    if (!storageAllowedRead(key, req.user!, liveFinanceAccess))
       return res.status(403).json({ ok: false, error: "forbidden" });
     let doc = await readValue(key, null);
     if (!doc.exists && key === "boteh-inventory-items:branch1") {
@@ -1686,10 +2328,30 @@ app.get("/api/storage/:key", auth, async (req, res) => {
         doc = { value: legacy.value, updatedAt: legacy.updatedAt, exists: true };
       }
     }
-    if (!doc.exists) return res.json({ ok: true, key, value: null, updatedAt: 0 });
+    if (!doc.exists) return res.status(404).json({ ok: false, error: "not_found" });
+    if (key === KEY_FINANCE_DATA) {
+      try {
+        const parsed = resolveFinanceState(JSON.parse(doc.value || "{}"));
+        const scoped = filterFinanceForRole(
+          parsed,
+          req.user!.role,
+          req.user!.location,
+          liveFinanceAccess
+        );
+        return res.json({
+          ok: true,
+          key,
+          value: JSON.stringify(scoped),
+          updatedAt: doc.updatedAt,
+        });
+      } catch {
+        return res.json({ ok: true, key, value: doc.value, updatedAt: doc.updatedAt });
+      }
+    }
     res.json({ ok: true, key, value: doc.value, updatedAt: doc.updatedAt });
-  } catch {
-    res.status(500).json({ ok: false, error: "server_error" });
+  } catch (e) {
+    console.error("storage GET error:", sanitizeMongoError(e));
+    res.status(503).json({ ok: false, error: "db_unavailable" });
   }
 });
 
@@ -1730,7 +2392,11 @@ app.put("/api/storage/:key", auth, async (req, res) => {
       return res.status(400).json({ ok: false, error: "value_must_be_string" });
     if (key === "boteh-role-passwords")
       return res.status(410).json({ ok: false, error: "legacy_auth_removed" });
-    if (!storageAllowedWrite(key, req.user!))
+    const liveFinanceAccess =
+      key === KEY_FINANCE_DATA || key.startsWith("boteh-inventory-items:")
+        ? await getLiveFinanceAccess(req.user!)
+        : null;
+    if (!storageAllowedWrite(key, req.user!, liveFinanceAccess))
       return res.status(403).json({ ok: false, error: "forbidden" });
     if (key === KEY_SMS_SETTINGS || key === KEY_CATALOG_META) {
       try {
@@ -1741,6 +2407,63 @@ app.put("/api/storage/:key", auth, async (req, res) => {
       }
     }
     const out = await withKeyLock(key, async () => {
+      if (key === KEY_FINANCE_DATA) {
+        let incomingParsed: any;
+        try {
+          incomingParsed = resolveFinanceState(JSON.parse(value));
+        } catch {
+          return {
+            forbidden: true,
+            errorCode: "invalid_finance_payload",
+            oldValue: "",
+            responseValue: "",
+            updatedAt: 0,
+          };
+        }
+        const existing = await readValue(key, null);
+        const prevParsed = existing.exists && existing.value
+          ? resolveFinanceState(JSON.parse(existing.value))
+          : resolveFinanceState(null);
+        const mergeRes = mergeFinanceWriteForRole(
+          prevParsed,
+          incomingParsed,
+          req.user!.role,
+          req.user!.location,
+          liveFinanceAccess
+        );
+        if (!mergeRes.allowed || !mergeRes.merged) {
+          return {
+            forbidden: true,
+            errorCode: mergeRes.error || "finance_forbidden",
+            oldValue: JSON.stringify(
+              filterFinanceForRole(
+                prevParsed,
+                req.user!.role,
+                req.user!.location,
+                liveFinanceAccess
+              )
+            ),
+            responseValue: "",
+            updatedAt: 0,
+          };
+        }
+        const serialized = JSON.stringify(mergeRes.merged);
+        const updatedAt = await writeValue(key, serialized);
+        return {
+          forbidden: false,
+          errorCode: "",
+          oldValue: "",
+          responseValue: JSON.stringify(
+            filterFinanceForRole(
+              mergeRes.merged,
+              req.user!.role,
+              req.user!.location,
+              liveFinanceAccess
+            )
+          ),
+          updatedAt,
+        };
+      }
       if (
         key.startsWith("boteh-inventory-items:") &&
         !isCEO(req.user) &&
@@ -1751,44 +2474,85 @@ app.put("/api/storage/:key", auth, async (req, res) => {
         if (!inventoryStaffEditAllowed(oldValueStr, value)) {
           return {
             forbidden: true,
+            errorCode: "staff_can_only_edit_quantity",
             oldValue: existing.exists ? existing.value : "",
+            responseValue: "",
             updatedAt: 0,
           };
         }
       }
+      if (key.startsWith("boteh-inventory-items:")) {
+        const prevDoc = await readValue(key, null);
+        if (prevDoc.exists && prevDoc.value) {
+          const prevSum = summarizeInventoryValue(prevDoc.value);
+          const nextSum = summarizeInventoryValue(value);
+          if (prevSum.nonZeroItems > 0 && nextSum.nonZeroItems === 0) {
+            const locPart = key.slice("boteh-inventory-items:".length);
+            await writeValue(`boteh-backup-inventory:${locPart}`, prevDoc.value);
+          }
+        }
+      }
       const updatedAt = await writeValue(key, value);
-      return { forbidden: false, oldValue: "", updatedAt };
+      return {
+        forbidden: false,
+        errorCode: "",
+        oldValue: "",
+        responseValue: value,
+        updatedAt,
+      };
     });
     if (out.forbidden) {
       return res.status(403).json({
         ok: false,
-        error: "staff_can_only_edit_quantity",
+        error: out.errorCode || "forbidden",
         value: out.oldValue,
         updatedAt: Date.now(),
       });
     }
-    res.json({ ok: true, key, value, updatedAt: out.updatedAt });
-  } catch {
-    res.status(500).json({ ok: false, error: "server_error" });
+    res.json({
+      ok: true,
+      key,
+      value: out.responseValue || value,
+      updatedAt: out.updatedAt,
+    });
+  } catch (e) {
+    console.error("storage PUT error:", sanitizeMongoError(e));
+    res.status(503).json({ ok: false, error: "db_unavailable" });
   }
 });
 
 app.delete("/api/storage/:key", auth, async (req, res) => {
   try {
     if (!isCEO(req.user)) return res.status(403).json({ ok: false, error: "ceo_only" });
-    delete memoryStore[req.params.key];
-    saveLocalStore();
+    await deleteValue(req.params.key);
     res.json({ ok: true });
-  } catch {
-    res.status(500).json({ ok: false, error: "server_error" });
+  } catch (e) {
+    console.error("storage DELETE error:", sanitizeMongoError(e));
+    res.status(503).json({ ok: false, error: "db_unavailable" });
   }
 });
 
 /* ------------------------- Vite / Static Middleware ------------------------- */
 async function startServer() {
+  if (MONGODB_URI) {
+    connectMongoDB().catch((e) => {
+      const safeMsg = sanitizeMongoError(e);
+      if (!IS_PRODUCTION) {
+        useDevLocalFallback = true;
+        console.warn(
+          `⚠️  MongoDB unreachable in dev preview (${safeMsg}) — using local JSON fallback (.boteh-local-db.json)`
+        );
+      } else {
+        console.error("❌ MongoDB initial connect failed:", safeMsg);
+      }
+    });
+  } else {
+    console.warn("⚠️  MONGODB_URI not set — running with local JSON fallback (.boteh-local-db.json)");
+  }
+
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false },
       appType: "spa",
     });
     app.use(vite.middlewares);
@@ -1800,9 +2564,20 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
+  const srv = app.listen(PORT, "0.0.0.0", () => {
     console.log(`🚀 boteh-backend ${VERSION} running on http://0.0.0.0:${PORT}`);
   });
+
+  const shutdown = async () => {
+    try {
+      if (mongoClient) await mongoClient.close();
+    } catch {
+      // ignore
+    }
+    srv.close(() => process.exit(0));
+  };
+  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", shutdown);
 }
 
 startServer();

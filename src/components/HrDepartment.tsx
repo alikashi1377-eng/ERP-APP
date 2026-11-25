@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from "react";
+import React, { useEffect, useState, useMemo } from "react";
 import {
   Users,
   Calendar,
@@ -34,7 +34,15 @@ import {
   Rows3,
   Table2,
   RefreshCw,
+  Banknote,
+  Building2,
+  Wallet,
+  Sun,
+  Moon,
+  LogOut,
 } from "lucide-react";
+import { HrPayrollTab } from "./HrPayrollTab";
+import { PWAInstallButton } from "./PWAInstallButton";
 import {
   DAYS_OF_WEEK,
   DayOfWeekKey,
@@ -55,6 +63,10 @@ import {
   computeEmployeeKpiList,
   EmployeeKpiSummary,
 } from "../utils/hrLogic";
+import {
+  CustomFinanceAccess,
+  getFinancePermissions,
+} from "../utils/financeLogic";
 import { LOCATIONS, AuditEntry, WasteEntry } from "../utils/botehLogic";
 
 interface HrDepartmentProps {
@@ -65,6 +77,7 @@ interface HrDepartmentProps {
     name: string;
     role: string;
     location: string;
+    financeAccess?: CustomFinanceAccess | null;
   };
   activeLocation: string;
   brandName: string;
@@ -89,6 +102,17 @@ interface HrDepartmentProps {
     phone?: string;
     tempPassword: string;
   }) => Promise<void>;
+  roleLabel?: string;
+  tagline?: string;
+  darkMode?: boolean;
+  onToggleDarkMode?: () => void;
+  onRefresh?: () => void;
+  onLogout?: () => void;
+  showFinanceDepartment?: boolean;
+  onGoDepartment?: (dept: "portal" | "inventory" | "hr" | "finance") => void;
+  onOpenFinancePayroll?: () => void;
+  onPayrollTotalChange?: (totalNetPayable: number) => void;
+  initialSubTab?: "schedule" | "checklist" | "dossiers" | "kpi" | "payroll" | "culture";
 }
 
 const uid = () =>
@@ -393,13 +417,35 @@ export function HrDepartment({
   logoUrl,
   systemUsers = [],
   onCreateSystemUser,
+  roleLabel = "",
+  tagline = "",
+  darkMode = false,
+  onToggleDarkMode,
+  onRefresh,
+  onLogout,
+  showFinanceDepartment = true,
+  onGoDepartment,
+  onOpenFinancePayroll,
+  onPayrollTotalChange,
+  initialSubTab = "schedule",
 }: HrDepartmentProps) {
   const canManage =
     identity.role === "ceo" || identity.role === "branch_manager";
 
+  const canAccessPayroll = useMemo(
+    () => getFinancePermissions(identity.role, identity.financeAccess).canAccessPayroll,
+    [identity.role, identity.financeAccess]
+  );
+
   const [subTab, setSubTab] = useState<
-    "schedule" | "checklist" | "dossiers" | "kpi" | "culture"
-  >("schedule");
+    "schedule" | "checklist" | "dossiers" | "kpi" | "payroll" | "culture"
+  >(initialSubTab === "payroll" && !canAccessPayroll ? "schedule" : initialSubTab);
+
+  useEffect(() => {
+    if (subTab === "payroll" && !canAccessPayroll) {
+      setSubTab("schedule");
+    }
+  }, [subTab, canAccessPayroll]);
 
   const [flashMsg, setFlashMsg] = useState("");
   const showFlash = (msg: string) => {
@@ -1434,6 +1480,17 @@ export function HrDepartment({
       icon: Award,
       badge: "۱۰۰",
     },
+    ...(canAccessPayroll
+      ? [
+          {
+            id: "payroll",
+            label: "حقوق و پاداش",
+            shortMobile: "حقوق",
+            icon: Banknote,
+            badge: `${activeEmployees.length}`,
+          },
+        ]
+      : []),
     {
       id: "culture",
       label: "فرهنگ سازمانی",
@@ -1444,7 +1501,179 @@ export function HrDepartment({
   ];
 
   return (
-    <div className="space-y-3 pb-20 sm:pb-4">
+    <div className="lg:flex lg:items-start lg:gap-5 pb-20 lg:pb-4">
+      {/* سایدبار پیشخوان اختصاصی دسکتاپ (هم‌سبک دپارتمان انبار و مالی) */}
+      <aside
+        aria-label="منوی پیشخوان منابع انسانی دسکتاپ"
+        className="hidden lg:flex flex-col w-64 xl:w-72 shrink-0 sticky top-4 self-start max-h-[calc(100vh-2rem)] bg-white border border-[#DCE6D3] rounded-2xl shadow-xs overflow-hidden"
+      >
+        <div className="p-4 border-b border-[#DCE6D3] space-y-3">
+          <div className="flex items-center gap-2.5">
+            <img
+              src={logoUrl}
+              alt={`لوگوی ${brandName}`}
+              className="w-10 h-10 object-contain rounded-xl bg-[#F7FBF4] border border-[#DCE6D3] p-1 shrink-0"
+            />
+            <div className="min-w-0">
+              <div
+                className="text-xl text-[#002D1E] leading-tight truncate"
+                style={{ fontFamily: "Lalezar, Vazirmatn, sans-serif" }}
+              >
+                {brandName}
+              </div>
+              <div className="text-[11px] text-[#6E7D66] truncate">
+                {tagline ? `منابع انسانی · ${tagline}` : "منابع انسانی، KPI و حقوق"}
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-xl bg-[#F7FBF4] border border-[#DCE6D3] px-3 py-2">
+            <div className="text-xs font-bold text-[#002D1E] truncate">
+              {identity.name}
+            </div>
+            <div className="text-[11px] text-[#6E7D66] truncate mt-0.5">
+              {roleLabel || (identity.role === "ceo" ? "مدیرعامل" : "پرسنل")}
+              {identity.role === "ceo" ? "" : ` · ${LOCATIONS[activeLocation] || ""}`}
+            </div>
+          </div>
+
+          {canManage && (
+            <button
+              type="button"
+              onClick={openAddEmployeeModal}
+              className="w-full flex items-center justify-center gap-1.5 bg-[#002D1E] hover:opacity-95 text-white rounded-xl py-2.5 text-xs font-semibold transition"
+            >
+              <UserPlus size={14} />
+              <span>تعریف پرسنل جدید</span>
+            </button>
+          )}
+        </div>
+
+        <nav className="flex-1 overflow-y-auto p-2.5 space-y-1">
+          {navItems.map((t) => {
+            const IconComp = t.icon;
+            const active = subTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setSubTab(t.id as any)}
+                className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-xs font-semibold transition ${
+                  active
+                    ? "bg-[#002D1E] text-white"
+                    : "text-[#445140] hover:bg-[#F7FBF4] hover:text-[#002D1E]"
+                }`}
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <IconComp size={16} className="shrink-0 opacity-90" />
+                  <span className="truncate">{t.label}</span>
+                </span>
+                <span
+                  className={`min-w-[20px] h-5 px-1.5 rounded-full inline-flex items-center justify-center text-[10px] font-bold tabular-nums shrink-0 ${
+                    active
+                      ? "bg-white/20 text-white"
+                      : "bg-[#F7FBF4] text-[#445140] border border-[#DCE6D3]"
+                  }`}
+                >
+                  {t.badge}
+                </span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="p-3 border-t border-[#DCE6D3] space-y-2.5 bg-[#F7FBF4]/60">
+          <div className="grid grid-cols-3 gap-1.5 text-center">
+            <div className="rounded-xl bg-white border border-[#DCE6D3] py-1.5 px-1">
+              <div className="text-[10px] text-[#6E7D66]">حاضر امروز</div>
+              <div className="text-xs font-bold text-[#3F7D4C] tabular-nums mt-0.5">
+                {todayInfo.onShift.length}
+              </div>
+            </div>
+            <div className="rounded-xl bg-white border border-[#DCE6D3] py-1.5 px-1">
+              <div className="text-[10px] text-[#6E7D66]">مرخصی</div>
+              <div className="text-xs font-bold text-[#002D1E] tabular-nums mt-0.5">
+                {todayInfo.offList.length}
+              </div>
+            </div>
+            <div className="rounded-xl bg-white border border-[#DCE6D3] py-1.5 px-1">
+              <div className="text-[10px] text-[#6E7D66]">چک‌لیست</div>
+              <div className="text-xs font-bold text-[#002D1E] tabular-nums mt-0.5">
+                {checklistStats.percent}٪
+              </div>
+            </div>
+          </div>
+
+          {onGoDepartment && (
+            <div className="grid grid-cols-3 gap-1">
+              <button
+                type="button"
+                onClick={() => onGoDepartment("inventory")}
+                className="flex items-center justify-center gap-1 rounded-xl bg-white border border-[#DCE6D3] hover:bg-[#EAF6F3] text-[#002D1E] py-2 px-1 text-[11px] font-semibold transition whitespace-nowrap"
+              >
+                <Package size={12} className="text-[#3F7D4C]" />
+                <span>انبار</span>
+              </button>
+              {showFinanceDepartment && (
+                <button
+                  type="button"
+                  onClick={() => onGoDepartment("finance")}
+                  className="flex items-center justify-center gap-1 rounded-xl bg-white border border-[#DCE6D3] hover:bg-[#EAF6F3] text-[#002D1E] py-2 px-1 text-[11px] font-semibold transition whitespace-nowrap"
+                >
+                  <Wallet size={12} className="text-[#3F7D4C]" />
+                  <span>مالی</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onGoDepartment("portal")}
+                className="flex items-center justify-center gap-1 rounded-xl bg-white border border-[#DCE6D3] hover:bg-[#EAF6F3] text-[#445140] py-2 px-1 text-[11px] font-semibold transition whitespace-nowrap"
+              >
+                <Building2 size={12} />
+                <span>پیشخوان</span>
+              </button>
+            </div>
+          )}
+
+          <PWAInstallButton compact className="w-full" />
+
+          <div className="flex items-center gap-1.5">
+            {onRefresh && (
+              <button
+                type="button"
+                onClick={onRefresh}
+                aria-label="به‌روزرسانی اطلاعات"
+                className="flex-1 flex items-center justify-center gap-1 py-2 rounded-xl bg-white border border-[#DCE6D3] hover:bg-[#EAF6F3] text-[#002D1E] text-[11px] font-medium transition"
+              >
+                <RefreshCw size={13} />
+                <span>بروزرسانی</span>
+              </button>
+            )}
+            {onToggleDarkMode && (
+              <button
+                type="button"
+                onClick={onToggleDarkMode}
+                aria-label={darkMode ? "تغییر به حالت روز" : "تغییر به حالت شب"}
+                className="p-2 rounded-xl bg-white border border-[#DCE6D3] hover:bg-[#EAF6F3] text-[#002D1E] transition"
+              >
+                {darkMode ? <Sun size={14} className="text-amber-400" /> : <Moon size={14} />}
+              </button>
+            )}
+            {onLogout && (
+              <button
+                type="button"
+                onClick={onLogout}
+                aria-label="خروج از حساب"
+                className="p-2 rounded-xl bg-white border border-[#DCE6D3] hover:bg-red-50 text-red-600 transition"
+              >
+                <LogOut size={14} />
+              </button>
+            )}
+          </div>
+        </div>
+      </aside>
+
+      <div className="flex-1 min-w-0 space-y-3">
       {/* تابلوی زندهٔ شیفت و وظایف (فقط در تب شیفت‌ها و به‌صورت آکاردئون جمع‌شونده در بالا) */}
       {subTab === "schedule" && (
         <div className="bg-white border border-[#DCE6D3] rounded-2xl overflow-hidden shadow-2xs">
@@ -1561,8 +1790,8 @@ export function HrDepartment({
         </div>
       )}
 
-      {/* منوی ۵ تب دسکتاپ (در موبایل از بالا حذف شده و به نوار پایین صفحه منتقل شده است) */}
-      <div className="hidden sm:grid sm:grid-cols-5 gap-1.5">
+      {/* منوی تب تبلت (در دسکتاپ در سایدبار راست و در موبایل در نوار پایین است) */}
+      <div className="hidden sm:grid lg:hidden sm:grid-cols-3 gap-1.5">
         {navItems.map((t) => {
           const IconComp = t.icon;
           const active = subTab === t.id;
@@ -1603,9 +1832,9 @@ export function HrDepartment({
       {/* منوی نواری پایین مخصوص موبایل (Bottom Navigation Bar) */}
       <nav
         aria-label="منوی پایین منابع انسانی"
-        className="sm:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#DCE6D3] px-1.5 py-1.5 shadow-[0_-4px_16px_rgba(0,0,0,0.06)]"
+        className="sm:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#DCE6D3] px-1 py-1.5 shadow-[0_-4px_16px_rgba(0,0,0,0.06)]"
       >
-        <div className="grid grid-cols-5 gap-1 max-w-md mx-auto">
+        <div className="grid grid-cols-6 gap-0.5 max-w-md mx-auto">
           {navItems.map((t) => {
             const IconComp = t.icon;
             const active = subTab === t.id;
@@ -3403,7 +3632,25 @@ export function HrDepartment({
       )}
 
       {/* =====================================================================
-          تب ۵: فرهنگ سازمانی و منشور اخلاقی و کاری (دکمه ویرایش فقط آیکون)
+          تب ۵: محاسبه حقوق، اضافه‌کاری و پاداش متصل به شیفت و KPI
+      ===================================================================== */}
+      {subTab === "payroll" && canAccessPayroll && (
+        <HrPayrollTab
+          hrData={hrData}
+          brandName={brandName}
+          canManage={canManage || identity.role === "accountant"}
+          context="hr"
+          onOpenInFinance={
+            showFinanceDepartment && onOpenFinancePayroll
+              ? onOpenFinancePayroll
+              : undefined
+          }
+          onTotalChange={onPayrollTotalChange}
+        />
+      )}
+
+      {/* =====================================================================
+          تب ۶: فرهنگ سازمانی و منشور اخلاقی و کاری (دکمه ویرایش فقط آیکون)
       ===================================================================== */}
       {subTab === "culture" && (
         <div className="space-y-3">
@@ -4637,6 +4884,7 @@ export function HrDepartment({
           </div>
         </HrModal>
       )}
+      </div>
     </div>
   );
 }

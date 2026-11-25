@@ -16,6 +16,7 @@ export interface BrandFeatures {
   showSmartOrderTools: boolean;
   showReportsTab: boolean;
   showHrDepartment: boolean;
+  showFinanceDepartment?: boolean;
 }
 
 export const DEFAULT_BRAND_FEATURES: BrandFeatures = {
@@ -28,6 +29,7 @@ export const DEFAULT_BRAND_FEATURES: BrandFeatures = {
   showSmartOrderTools: true,
   showReportsTab: true,
   showHrDepartment: true,
+  showFinanceDepartment: true,
 };
 
 export interface BrandThemePreset {
@@ -165,7 +167,9 @@ export interface AuditEntry {
 
 export const ROLES: Record<string, string> = {
   ceo: "مدیرعامل",
+  accountant: "مسئول مالی / حسابدار",
   branch_manager: "سرپرست شعبه",
+  cashier: "صندوقدار",
   staff: "کارمند",
 };
 
@@ -391,6 +395,8 @@ export interface InventoryItem {
   minThreshold: number;
   unitPrice?: number;
   barcode?: string;
+  expiresAt?: string; // YYYY-MM-DD تاریخ انقضا برای کنترل FEFO
+  batchNote?: string;
 }
 
 /**

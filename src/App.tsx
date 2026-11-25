@@ -45,7 +45,17 @@ import {
   Upload,
   Eye,
   UsersRound,
+  Database,
+  CalendarClock,
 } from "lucide-react";
+import { DbRecoveryPanel } from "./components/DbRecoveryPanel";
+import { SectionHelpPopover } from "./components/SectionHelpPopover";
+import { SettingsBrandPanel } from "./components/SettingsBrandPanel";
+import { DesktopSidebar } from "./components/DesktopSidebar";
+import { FinanceDepartment, FinanceTabId } from "./components/FinanceDepartment";
+import { ExecutiveDashboard } from "./components/ExecutiveDashboard";
+import { PWAInstallButton } from "./components/PWAInstallButton";
+import { FormattedNumberInput } from "./components/FormattedNumberInput";
 import {
   LOCATIONS as BASE_LOCATIONS,
   ROLES as ROLE_LABELS,
@@ -64,7 +74,6 @@ import {
   splitOrderItemsIntoChunks,
   splitPlainMessage,
   computeStocktakeDiffs,
-  computeSmartOrderSuggestions,
   itemSkuCode,
   matchItemByScanOrQuery,
   computeItemKardex,
@@ -80,6 +89,25 @@ import {
   HrStateData,
   resolveHrState,
 } from "./utils/hrLogic";
+import {
+  FinanceStateData,
+  InvoiceLinkedItem,
+  resolveFinanceState,
+  getFinancePermissions,
+  isoDaysFromNow,
+  persianDateFromIso,
+} from "./utils/financeLogic";
+import {
+  computePayrollDrafts,
+  resolvePayrollSettings,
+} from "./utils/payrollLogic";
+import {
+  classifyExpiryStatus,
+  sortItemsFefo,
+  computeAutoOrderPlan,
+  DayDemandMode,
+  isPerishableCategory,
+} from "./utils/inventoryIntelligence";
 import { HrDepartment } from "./components/HrDepartment";
 
 let LOCATIONS: Record<string, string> = { ...BASE_LOCATIONS };
@@ -111,6 +139,7 @@ const KEY_CATALOG_META = "boteh-catalog-meta";
 const KEY_WASTE_LOG = "boteh-waste-log";
 const KEY_AUDIT_LOG = "boteh-audit-log";
 const KEY_HR_DATA = "boteh-hr-data";
+const KEY_FINANCE_DATA = "boteh-finance-data";
 const KEY_BRAND_CONFIG = "boteh-brand-config";
 const KEY_SHIFT_NOTE = (loc: string) => `boteh-shift-note:${loc}`;
 const KEY_ORDER_TEMPLATES = (loc: string) => `boteh-order-templates:${loc}`;
@@ -193,90 +222,186 @@ function ThemeStyleInjector({
       darkMode
         ? `
       @media screen {
+        html,
+        body {
+          background-color: #0B1310 !important;
+          color: #F1F8F4 !important;
+        }
         .boteh-dark,
         .boteh-dark .bg-\\[\\#EAF6F3\\],
         .boteh-dark .bg-\\[\\#EAF6F3\\]\\/95 {
-          background-color: #0E1714 !important;
-          color: #E7F2EC !important;
+          background-color: #0B1310 !important;
+          color: #F1F8F4 !important;
         }
         .boteh-dark .bg-white,
-        .boteh-dark .bg-white\\/90 {
-          background-color: #15221E !important;
-          color: #E7F2EC !important;
+        .boteh-dark .bg-white\\/90,
+        .boteh-dark .bg-white\\/95 {
+          background-color: #13201B !important;
+          color: #F1F8F4 !important;
         }
         .boteh-dark .bg-\\[\\#F7FBF4\\],
+        .boteh-dark .bg-\\[\\#F7FBF4\\]\\/60,
+        .boteh-dark .bg-\\[\\#F7FBF4\\]\\/70,
         .boteh-dark .bg-gray-50,
+        .boteh-dark .bg-gray-50\\/60,
         .boteh-dark .bg-gray-100 {
-          background-color: #1A2B25 !important;
-          color: #D4E5DC !important;
+          background-color: #1A2B24 !important;
+          color: #E2EFE8 !important;
+        }
+        .boteh-dark .hover\\:bg-white:hover,
+        .boteh-dark .hover\\:bg-\\[\\#F7FBF4\\]:hover,
+        .boteh-dark .hover\\:bg-\\[\\#F7FBF4\\]\\/60:hover,
+        .boteh-dark .hover\\:bg-\\[\\#EAF6F3\\]:hover,
+        .boteh-dark .hover\\:bg-gray-50:hover,
+        .boteh-dark .hover\\:bg-orange-100:hover {
+          background-color: #22382F !important;
         }
         .boteh-dark .border-\\[\\#DCE6D3\\],
+        .boteh-dark .border-\\[\\#DCE6D3\\]\\/80,
         .boteh-dark .border-\\[\\#DCE6E3\\],
         .boteh-dark .border-\\[\\#EAF6F3\\],
         .boteh-dark .border-gray-200,
         .boteh-dark .border-b,
         .boteh-dark .border-t,
         .boteh-dark .border {
-          border-color: #263C34 !important;
+          border-color: #2B4339 !important;
         }
         .boteh-dark .divide-y > :not([hidden]) ~ :not([hidden]) {
-          border-color: #263C34 !important;
+          border-color: #263B32 !important;
         }
         .boteh-dark .text-\\[\\#002D1E\\] {
-          color: #ECF6F0 !important;
+          color: #F2FAF6 !important;
         }
         .boteh-dark .text-\\[\\#445140\\],
+        .boteh-dark .text-gray-700,
+        .boteh-dark .text-gray-600 {
+          color: #C8DDD2 !important;
+        }
         .boteh-dark .text-\\[\\#6E7D66\\],
-        .boteh-dark .text-gray-600,
-        .boteh-dark .text-gray-500 {
-          color: #9FB5AA !important;
+        .boteh-dark .text-gray-500,
+        .boteh-dark .text-gray-400 {
+          color: #9EB9AC !important;
+        }
+        .boteh-dark .text-\\[\\#3F7D4C\\] {
+          color: #6FD68E !important;
         }
         .boteh-dark .bg-\\[\\#002D1E\\] {
-          background-color: ${theme.id === "boteh" ? "#2E6F4E" : theme.accent} !important;
+          background-color: ${theme.id === "boteh" ? "#277A4D" : theme.accent} !important;
           color: #FFFFFF !important;
+          border-color: ${theme.id === "boteh" ? "#33935E" : theme.accent} !important;
         }
         .boteh-dark .bg-\\[\\#3F7D4C\\] {
-          background-color: ${theme.accent} !important;
+          background-color: ${theme.id === "boteh" ? "#2E8B57" : theme.accent} !important;
+          color: #FFFFFF !important;
+        }
+        .boteh-dark .bg-\\[\\#445140\\] {
+          background-color: #2C4A3E !important;
           color: #FFFFFF !important;
         }
         .boteh-dark input:not([type="checkbox"]):not([type="radio"]),
         .boteh-dark select,
         .boteh-dark textarea {
-          background-color: #101B17 !important;
-          color: #ECF6F0 !important;
-          border-color: #2A4239 !important;
+          background-color: #0D1713 !important;
+          color: #F2FAF6 !important;
+          border-color: #355246 !important;
+        }
+        .boteh-dark input::placeholder,
+        .boteh-dark textarea::placeholder {
+          color: #7FA090 !important;
+        }
+        .boteh-dark input:focus,
+        .boteh-dark select:focus,
+        .boteh-dark textarea:focus {
+          outline-color: #4CA868 !important;
+          border-color: #4CA868 !important;
+        }
+        .boteh-dark option {
+          background-color: #13201B !important;
+          color: #F2FAF6 !important;
         }
         .boteh-dark .bg-orange-50,
         .boteh-dark .bg-orange-50\\/70,
+        .boteh-dark .bg-amber-50,
         .boteh-dark .bg-amber-50\\/35,
-        .boteh-dark .bg-\\[\\#FFFBEB\\] {
-          background-color: #2B2114 !important;
-          color: #FCD34D !important;
-          border-color: #5C4018 !important;
+        .boteh-dark .bg-amber-100,
+        .boteh-dark .bg-\\[\\#FFFBEB\\],
+        .boteh-dark input.bg-orange-50 {
+          background-color: #2B1F0F !important;
+          color: #FDE68A !important;
+          border-color: #8A5E1E !important;
         }
+        .boteh-dark .fill-\\[\\#DCE6D3\\] {
+          fill: #273D34 !important;
+        }
+        .boteh-dark .fill-\\[\\#3F7D4C\\] {
+          fill: #52C478 !important;
+        }
+        .boteh-dark .border-amber-200,
+        .boteh-dark .border-amber-300,
+        .boteh-dark .border-orange-200,
+        .boteh-dark .border-orange-300 {
+          border-color: #7C5520 !important;
+        }
+        .boteh-dark .text-orange-600,
         .boteh-dark .text-orange-700,
         .boteh-dark .text-orange-800,
+        .boteh-dark .text-orange-900,
+        .boteh-dark .text-amber-700,
         .boteh-dark .text-amber-800,
-        .boteh-dark .text-amber-900 {
-          color: #FBBF24 !important;
+        .boteh-dark .text-amber-900,
+        .boteh-dark .text-amber-950 {
+          color: #FCD34D !important;
         }
-        .boteh-dark .bg-green-50 {
-          background-color: #132A1F !important;
-          color: #6EE7B7 !important;
-          border-color: #1E4632 !important;
+        .boteh-dark .bg-green-50,
+        .boteh-dark .bg-emerald-50,
+        .boteh-dark .bg-emerald-50\\/40,
+        .boteh-dark .bg-emerald-50\\/60 {
+          background-color: #10291D !important;
+          color: #A7F3D0 !important;
+          border-color: #235A3E !important;
+        }
+        .boteh-dark .border-emerald-200,
+        .boteh-dark .border-emerald-300,
+        .boteh-dark .border-green-200 {
+          border-color: #266444 !important;
         }
         .boteh-dark .text-green-700,
-        .boteh-dark .text-green-800 {
+        .boteh-dark .text-green-800,
+        .boteh-dark .text-emerald-700,
+        .boteh-dark .text-emerald-800,
+        .boteh-dark .text-emerald-900 {
           color: #6EE7B7 !important;
         }
-        .boteh-dark .bg-red-50 {
-          background-color: #2C1518 !important;
-          color: #FCA5A5 !important;
-          border-color: #582229 !important;
+        .boteh-dark .bg-red-50,
+        .boteh-dark .bg-red-50\\/50,
+        .boteh-dark .bg-red-50\\/70 {
+          background-color: #2D1418 !important;
+          color: #FECACA !important;
+          border-color: #6B252E !important;
         }
+        .boteh-dark .border-red-200,
+        .boteh-dark .border-red-300 {
+          border-color: #7A2B36 !important;
+        }
+        .boteh-dark .text-red-600,
         .boteh-dark .text-red-700,
-        .boteh-dark .text-red-600 {
+        .boteh-dark .text-red-800 {
           color: #FCA5A5 !important;
+        }
+        .boteh-dark .bg-blue-50,
+        .boteh-dark .bg-blue-100 {
+          background-color: #122335 !important;
+          color: #BFDBFE !important;
+          border-color: #264B73 !important;
+        }
+        .boteh-dark .text-blue-700,
+        .boteh-dark .text-blue-800 {
+          color: #93C5FD !important;
+        }
+        .boteh-dark [role="dialog"] {
+          background-color: #162620 !important;
+          border-color: #345246 !important;
+          box-shadow: 0 20px 40px rgba(0, 0, 0, 0.55) !important;
         }
       }
     `
@@ -468,6 +593,19 @@ const apiSmsTestPattern = (payload: any) =>
     headers: authHeaders(J),
     body: JSON.stringify(payload),
   });
+const apiAdminDbDiagnostics = () =>
+  api("/api/admin/db-diagnostics", { headers: authHeaders() });
+const apiAdminDbRecover = (payload: {
+  sourceDb: string;
+  sourceCollection: string;
+  sourceKey: string;
+  targetLocation: string;
+}) =>
+  api("/api/admin/db-recover", {
+    method: "POST",
+    headers: authHeaders(J),
+    body: JSON.stringify(payload),
+  });
 
 /* ======================= موتور همگام‌سازی آفلاین ======================= */
 function readQueue(): any[] {
@@ -597,10 +735,6 @@ const syncStore = (() => {
     } finally {
       flushing = false;
       state.syncing = false;
-      if (stopped && !state.manual) {
-        state.manual = true;
-        persist();
-      }
       emit();
     }
     return { ok: !stopped, stopped, offline: !state.online };
@@ -626,10 +760,14 @@ const syncStore = (() => {
     if (!v && state.online) flush();
   }
   function setOnline(v: boolean) {
-    if (state.online === !!v) return;
-    state.online = !!v;
+    const nextOnline = !!v;
+    if (state.online === nextOnline) return;
+    state.online = nextOnline;
+    if (nextOnline) state.lastError = "";
     emit();
-    if (state.online && !state.manual) flush();
+    if (nextOnline && !state.manual && state.ops.length > 0) {
+      flush();
+    }
   }
   function pendingQtyMap(loc: string) {
     const map = new Map<string, number>();
@@ -926,17 +1064,28 @@ function buildCatalog() {
   items.push(...mk("مواد شوینده", "عدد", ["مایع دستشویی", "وایتکس"], "disposable"));
   items.push(...mk("نوشیدنی‌ها", "عدد", ["آب معدنی کوچک", "آب معدنی بزرگ"], "disposable"));
 
-  return items.map((it, idx) => ({
-    ...it,
-    quantity: idx < 6 ? (idx % 2 === 0 ? 4 : 1) : 6,
-    minThreshold: defaultMin(it.unit),
-  }));
+  return items.map((it, idx) => {
+    let expiresAt: string | undefined = undefined;
+    if (it.category === "شیر") {
+      expiresAt = it.name.includes("فرآوری") ? isoDaysFromNow(1) : isoDaysFromNow(2);
+    } else if (it.category === "مایه‌های آماده") {
+      expiresAt = it.name.includes("شیرموز") ? isoDaysFromNow(1) : isoDaysFromNow(3);
+    } else if (it.category === "میوه تازه" && (it.name === "توت‌فرنگی" || it.name === "موز")) {
+      expiresAt = isoDaysFromNow(2);
+    }
+    return {
+      ...it,
+      quantity: idx < 6 ? (idx % 2 === 0 ? 4 : 1) : 6,
+      minThreshold: defaultMin(it.unit),
+      ...(expiresAt ? { expiresAt } : {}),
+    };
+  });
 }
 
 const ROLES_BY_LOCATION: Record<string, string[]> = {
-  branch1: ["branch_manager", "staff"],
-  central: ["ceo", "staff"],
-  warehouse: ["staff"],
+  branch1: ["branch_manager", "cashier", "staff"],
+  central: ["ceo", "accountant", "cashier", "staff"],
+  warehouse: ["staff", "accountant"],
 };
 
 /* ------------------------------ UI Atoms ------------------------------ */
@@ -1329,20 +1478,25 @@ function QrScannerAndLabelsModal({
             <div className="bg-[#F7FBF4] border border-[#DCE6D3] rounded-2xl p-3 text-center space-y-2">
               {!cameraActive ? (
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-right">
+                  <div className="flex items-center gap-2 text-right">
                     <div className="text-xs font-semibold text-[#002D1E]">
-                      اسکن بارکد یا QR برچسب قفسه با دوربین موبایل
+                      اسکن بارکد یا QR قفسه
                     </div>
-                    <div className="text-[11px] text-gray-500">
-                      دوربین را روی برچسب قفسه بگیرید یا کد ۴ رقمی کالا (مثلاً BT-1420) را وارد کنید
-                    </div>
+                    <SectionHelpPopover
+                      title="راهنمای اسکن و کد قفسه"
+                      size="sm"
+                      tips={[
+                        "دوربین موبایل را روی برچسب QR یا بارکد قفسه بگیرید تا کالا بلافاصله شناسایی شود.",
+                        "در صورت نبود دوربین می‌توانید ۴ رقم کد قفسه (مثل BT-1420) یا نام کالا را در کادر پایین وارد کنید.",
+                      ]}
+                    />
                   </div>
                   <button
                     type="button"
                     onClick={startCamera}
-                    className="bg-[#002D1E] text-white rounded-xl px-3.5 py-2 text-xs font-semibold flex items-center gap-1.5"
+                    className="bg-[#002D1E] text-white rounded-xl px-3.5 py-2 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
                   >
-                    <QrCode size={14} /> روشن کردن دوربین اسکنر
+                    <QrCode size={14} /> روشن کردن دوربین
                   </button>
                 </div>
               ) : (
@@ -1385,7 +1539,7 @@ function QrScannerAndLabelsModal({
                     setActiveScannedId(null);
                   }}
                   placeholder="مثلاً BT-1042 یا ۴ رقم کد قفسه یا پسته…"
-                  className="flex-1 border rounded-xl px-3 py-2.5 text-sm font-mono bg-white"
+                  className="flex-1 border rounded-xl px-3 py-2.5 text-sm bg-white"
                   autoFocus
                 />
                 {scanInput && (
@@ -1408,13 +1562,13 @@ function QrScannerAndLabelsModal({
               <div className="bg-[#EAF6F3] border-2 border-[#002D1E] rounded-2xl p-3.5 space-y-2.5">
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <span className="inline-block font-mono text-[10px] bg-[#002D1E] text-white px-2 py-0.5 rounded mb-1">
-                      کد قفسه: {itemSkuCode(activeItem)}
+                    <span className="inline-block text-[10px] bg-[#002D1E] text-white px-2 py-0.5 rounded mb-1">
+                      کد قفسه: <span className="font-mono">{itemSkuCode(activeItem)}</span>
                     </span>
                     <div className="font-bold text-base text-[#002D1E]">{activeItem.name}</div>
                     <div className="text-xs text-[#445140]">
                       دسته: {activeItem.category} · موجودی فعلی:{" "}
-                      <b className="font-mono text-sm">
+                      <b className="tabular-nums text-sm">
                         {activeItem.quantity} {activeItem.unit}
                       </b>{" "}
                       (حد بحرانی: {activeItem.minThreshold})
@@ -1432,7 +1586,7 @@ function QrScannerAndLabelsModal({
                           triggerHaptic(18);
                           onQty(activeItem.id, Math.max(0, Number(activeItem.quantity) - 5));
                         }}
-                        className="px-2.5 py-2 rounded-xl bg-white border border-[#DCE6D3] text-xs font-mono font-bold text-[#002D1E]"
+                        className="px-2.5 py-2 rounded-xl bg-white border border-[#DCE6D3] text-xs tabular-nums font-bold text-[#002D1E]"
                       >
                         -۵
                       </button>
@@ -1442,11 +1596,11 @@ function QrScannerAndLabelsModal({
                           triggerHaptic(12);
                           onQty(activeItem.id, Math.max(0, Number(activeItem.quantity) - 1));
                         }}
-                        className="px-3 py-2 rounded-xl bg-white border border-[#DCE6D3] text-xs font-mono font-bold text-[#002D1E]"
+                        className="px-3 py-2 rounded-xl bg-white border border-[#DCE6D3] text-xs tabular-nums font-bold text-[#002D1E]"
                       >
                         -۱
                       </button>
-                      <span className="px-3 py-2 rounded-xl bg-white border border-[#002D1E] font-mono text-sm font-bold min-w-[60px] text-center">
+                      <span className="px-3 py-2 rounded-xl bg-white border border-[#002D1E] tabular-nums text-sm font-bold min-w-[60px] text-center">
                         {activeItem.quantity}
                       </span>
                       <button
@@ -1455,7 +1609,7 @@ function QrScannerAndLabelsModal({
                           triggerHaptic(12);
                           onQty(activeItem.id, Number(activeItem.quantity) + 1);
                         }}
-                        className="px-3 py-2 rounded-xl bg-[#002D1E] text-white text-xs font-mono font-bold"
+                        className="px-3 py-2 rounded-xl bg-[#002D1E] text-white text-xs tabular-nums font-bold"
                       >
                         +۱
                       </button>
@@ -1465,7 +1619,7 @@ function QrScannerAndLabelsModal({
                           triggerHaptic(18);
                           onQty(activeItem.id, Number(activeItem.quantity) + 5);
                         }}
-                        className="px-2.5 py-2 rounded-xl bg-[#3F7D4C] text-white text-xs font-mono font-bold"
+                        className="px-2.5 py-2 rounded-xl bg-[#3F7D4C] text-white text-xs tabular-nums font-bold"
                       >
                         +۵
                       </button>
@@ -1525,7 +1679,7 @@ function QrScannerAndLabelsModal({
                       <span className="text-[10px] text-gray-400 shrink-0">({it.category})</span>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
-                      <span className="font-mono text-gray-600">
+                      <span className="tabular-nums text-gray-600">
                         {it.quantity} {it.unit}
                       </span>
                       <span className="text-[11px] text-[#3F7D4C] font-semibold">انتخاب</span>
@@ -1693,10 +1847,10 @@ function Login({
   brandConfig?: BrandConfig;
   darkMode?: boolean;
 }) {
-  const [location, setLocation] = useState("central");
-  const [role, setRole] = useState("ceo");
-  const [code, setCode] = useState("100");
-  const [password, setPassword] = useState("123456");
+  const [location, setLocation] = useState("branch1");
+  const [role, setRole] = useState("branch_manager");
+  const [code, setCode] = useState("");
+  const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [showBoot, setShowBoot] = useState(false);
@@ -1730,22 +1884,6 @@ function Login({
     }
   };
 
-  const quickLogin = async (loc: string, rl: string, cd: string, pw: string) => {
-    setLocation(loc);
-    setRole(rl);
-    setCode(cd);
-    setPassword(pw);
-    setError("");
-    setBusy(true);
-    try {
-      onLogin(await apiLogin(cd, pw, rl, loc));
-    } catch (e: any) {
-      setError(e.message || "خطا در ورود سریع");
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const activeLogo = brandConfig?.logoDataUrl || LOGO_URL;
   const activeBrandName = brandConfig?.brandName || "بوته";
   const activeTagline =
@@ -1769,46 +1907,6 @@ function Login({
             {activeBrandName}
           </div>
           <div className="text-sm text-[#6E7D66] mt-1">{activeTagline}</div>
-        </div>
-
-        <div className="mb-4 bg-white/90 rounded-2xl border border-[#DCE6D3] p-3.5">
-          <div className="text-xs font-semibold text-[#002D1E] mb-2">
-            ورود سریع برای تست نقش‌ها در پیش‌نمایش:
-          </div>
-          <div className="grid grid-cols-2 gap-1.5">
-            <button
-              type="button"
-              onClick={() => quickLogin("central", "ceo", "100", "123456")}
-              className="text-right p-2 rounded-xl border border-[#DCE6D3] bg-[#F7FBF4] hover:bg-[#EAF6F3] transition text-xs"
-            >
-              <div className="font-bold text-[#002D1E]">مدیرعامل (کد ۱۰۰)</div>
-              <div className="text-[10px] text-gray-500">دسترسی کامل + تنظیمات پیامک</div>
-            </button>
-            <button
-              type="button"
-              onClick={() => quickLogin("branch1", "branch_manager", "200", "123456")}
-              className="text-right p-2 rounded-xl border border-[#DCE6D3] bg-[#F7FBF4] hover:bg-[#EAF6F3] transition text-xs"
-            >
-              <div className="font-bold text-[#002D1E]">سرپرست شعبه ۱ (کد ۲۰۰)</div>
-              <div className="text-[10px] text-gray-500">ثبت سفارش + تایید دریافت</div>
-            </button>
-            <button
-              type="button"
-              onClick={() => quickLogin("branch1", "staff", "201", "123456")}
-              className="text-right p-2 rounded-xl border border-[#DCE6D3] bg-[#F7FBF4] hover:bg-[#EAF6F3] transition text-xs"
-            >
-              <div className="font-bold text-[#002D1E]">کارمند شعبه ۱ (کد ۲۰۱)</div>
-              <div className="text-[10px] text-gray-500">ویرایش تعداد + پیشنهاد سفارش</div>
-            </button>
-            <button
-              type="button"
-              onClick={() => quickLogin("central", "staff", "300", "123456")}
-              className="text-right p-2 rounded-xl border border-[#DCE6D3] bg-[#F7FBF4] hover:bg-[#EAF6F3] transition text-xs"
-            >
-              <div className="font-bold text-[#002D1E]">مسئول شعبه مرکزی (کد ۳۰۰)</div>
-              <div className="text-[10px] text-gray-500">چک‌لیست بارگیری + ارسال سفارش</div>
-            </button>
-          </div>
         </div>
 
         <form
@@ -1836,9 +1934,9 @@ function Login({
               onChange={(e) => setRole(e.target.value)}
               className="mt-1 w-full border border-[#DCE6D3] rounded-xl px-3 py-3 bg-white text-sm"
             >
-              {ROLES_BY_LOCATION[location].map((r) => (
+              {(ROLES_BY_LOCATION[location] || ["branch_manager", "cashier", "staff"]).map((r) => (
                 <option key={r} value={r}>
-                  {ROLE_LABELS[r]}
+                  {ROLE_LABELS[r] || r}
                 </option>
               ))}
             </select>
@@ -2380,7 +2478,7 @@ function CatalogMetaModal({
   return (
     <Modal title="مدیریت دسته‌بندی‌ها و واحدهای شمارش" onClose={onClose} wide>
       <div className="space-y-3">
-        <div className="flex gap-2">
+        <div className="flex items-center gap-2">
           <button
             onClick={() => setTab("categories")}
             className={`flex-1 py-2 rounded-xl text-xs font-semibold border ${
@@ -2401,6 +2499,13 @@ function CatalogMetaModal({
           >
             واحدهای شمارش ({units.length})
           </button>
+          <SectionHelpPopover
+            title="دسته‌ها و واحدها"
+            size="sm"
+            tips={[
+              "با تغییر نام هر دسته یا واحد شمارش، تمام کالاهای فعلی انبار نیز به‌صورت خودکار به‌روزرسانی می‌شوند.",
+            ]}
+          />
         </div>
 
         {notice && (
@@ -2678,6 +2783,7 @@ function Inventory({
   const [category, setCategory] = useState("همه");
   const [groupFilter, setGroupFilter] = useState("all");
   const [onlyLow, setOnlyLow] = useState(false);
+  const [onlyExpiring, setOnlyExpiring] = useState(false);
   const [onlyPinned, setOnlyPinned] = useState(false);
   const [fastCountMode, setFastCountMode] = useState<boolean>(() => {
     try {
@@ -2697,6 +2803,28 @@ function Inventory({
   const [shiftNote, setShiftNote] = useState<{ text: string; by: string; at: string } | null>(null);
   const [shiftNoteOpen, setShiftNoteOpen] = useState(false);
   const [shiftNoteDraft, setShiftNoteDraft] = useState("");
+  const [mobileToolsOpen, setMobileToolsOpen] = useState(false);
+  const mobileToolsRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!mobileToolsOpen) return;
+    const onDown = (e: MouseEvent | TouchEvent) => {
+      if (!mobileToolsRef.current?.contains(e.target as Node)) {
+        setMobileToolsOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMobileToolsOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("touchstart", onDown, { passive: true });
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("touchstart", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [mobileToolsOpen]);
 
   useEffect(() => {
     try {
@@ -2788,6 +2916,7 @@ function Inventory({
     if (groupFilter !== "all" && it.group !== groupFilter) return false;
     if (category !== "همه" && it.category !== category) return false;
     if (onlyLow && Number(it.quantity) > Number(it.minThreshold)) return false;
+    if (onlyExpiring && !classifyExpiryStatus(it.expiresAt).isAlert) return false;
     if (onlyPinned && !pinnedSet.has(it.id)) return false;
     if (search.trim()) {
       const q = toEnglishDigits(search.trim()).toUpperCase();
@@ -2804,17 +2933,22 @@ function Inventory({
 
   const grouped = allCategories
     .map((c) => {
-      const catItems = filtered
-        .filter((it) => it.category === c)
-        .sort((a, b) => {
-          const pa = pinnedSet.has(a.id) ? 1 : 0;
-          const pb = pinnedSet.has(b.id) ? 1 : 0;
-          return pb - pa;
-        });
+      const baseCatItems = filtered.filter((it) => it.category === c);
+      const catItems = onlyExpiring
+        ? sortItemsFefo(baseCatItems)
+        : baseCatItems.sort((a, b) => {
+            const pa = pinnedSet.has(a.id) ? 1 : 0;
+            const pb = pinnedSet.has(b.id) ? 1 : 0;
+            if (pa !== pb) return pb - pa;
+            const ea = classifyExpiryStatus(a.expiresAt).isAlert ? 1 : 0;
+            const eb = classifyExpiryStatus(b.expiresAt).isAlert ? 1 : 0;
+            return eb - ea;
+          });
       return { cat: c, items: catItems };
     })
     .filter((g) => g.items.length > 0);
   const lowCount = inventory.filter((i) => Number(i.quantity) <= Number(i.minThreshold)).length;
+  const expiringCount = inventory.filter((i) => classifyExpiryStatus(i.expiresAt).isAlert).length;
   const pinnedCount = inventory.filter((i) => pinnedSet.has(i.id)).length;
 
   const submit = async () => {
@@ -2961,7 +3095,7 @@ function Inventory({
       <svg key={i} viewBox="0 0 8 12" width="7" height="11" className="shrink-0">
         <path
           d="M4 0C4 4 0 5.2 0 8a4 4 0 1 0 8 0c0-2.8-4-4-4-8z"
-          fill={i < filled ? "#3F7D4C" : "#DCE6D3"}
+          className={i < filled ? "fill-[#3F7D4C]" : "fill-[#DCE6D3]"}
         />
       </svg>
     ));
@@ -3022,32 +3156,142 @@ function Inventory({
         </div>
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <h2 className="font-semibold text-sm text-[#002D1E]">
-            اقلام انبار ({inventory.length})
+      {/* سربرگ مینیمال انبار (موبایل فوق‌خلوت + دسکتاپ کامل) */}
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <h2 className="font-bold text-sm sm:text-base text-[#002D1E] truncate">
+            اقلام انبار <span className="tabular-nums">({inventory.length})</span>
             {lowCount ? (
-              <span className="text-orange-700 text-[11px] mr-2">{lowCount} قلم کمبود</span>
+              <span className="text-orange-700 text-[11px] font-semibold mr-1.5 tabular-nums">
+                · {lowCount} کمبود
+              </span>
             ) : null}
           </h2>
+          <SectionHelpPopover
+            title="راهنمای بخش انبار"
+            size="sm"
+            tips={[
+              "با دکمه‌های + و - یا عدد مستقیم، موجودی هر کالا را تغییر دهید تا به‌صورت خودکار ذخیره شود.",
+              "با آیکون ستاره کالاهای پرتکرار را به بالای لیست سنجاق کنید و با حالت «±۵» شمارش سریع را فعال کنید.",
+              "در موبایل از منوی «ابزارها» به اسکن QR، انبارگردانی، دسته‌ها و یادداشت شیفت دسترسی دارید.",
+            ]}
+          />
+        </div>
+
+        {/* کنترل‌های مینیمال موبایل: دکمه ابزارها + قلم جدید */}
+        <div className="flex sm:hidden items-center gap-1.5 shrink-0">
+          {(features.showQrScanner || features.showStocktake || canManage || features.showShiftNote) && (
+            <div ref={mobileToolsRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setMobileToolsOpen((v) => !v)}
+                aria-label="ابزارهای انبار"
+                aria-expanded={mobileToolsOpen}
+                className={`h-9 px-2.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition ${
+                  mobileToolsOpen
+                    ? "bg-[#EAF6F3] text-[#002D1E] border-[#3F7D4C] ring-2 ring-[#3F7D4C]/25"
+                    : "bg-white text-[#002D1E] border-[#DCE6D3]"
+                }`}
+              >
+                <Sliders size={13} />
+                <span>ابزارها</span>
+              </button>
+
+              {mobileToolsOpen && (
+                <div
+                  role="dialog"
+                  aria-label="منوی ابزارهای انبار"
+                  className="absolute left-0 top-11 z-50 w-52 bg-white border border-[#DCE6D3] rounded-2xl shadow-xl p-1.5 space-y-0.5 text-right"
+                >
+                  {features.showQrScanner && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileToolsOpen(false);
+                        setQrModalOpen(true);
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-medium text-[#002D1E] hover:bg-[#F7FBF4]"
+                    >
+                      <QrCode size={14} className="text-[#3F7D4C] shrink-0" />
+                      <span>اسکن QR و لیبل قفسه</span>
+                    </button>
+                  )}
+                  {features.showStocktake && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileToolsOpen(false);
+                        setStocktakeCounts({});
+                        setStocktakeReview(false);
+                        setStocktakeOpen(true);
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-medium text-[#002D1E] hover:bg-[#F7FBF4]"
+                    >
+                      <ClipboardCheck size={14} className="text-[#3F7D4C] shrink-0" />
+                      <span>انبارگردانی پایان شیفت</span>
+                    </button>
+                  )}
+                  {canManage && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileToolsOpen(false);
+                        setMetaModalOpen(true);
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-medium text-[#002D1E] hover:bg-[#F7FBF4]"
+                    >
+                      <Layers size={14} className="text-[#3F7D4C] shrink-0" />
+                      <span>دسته‌ها و واحدها</span>
+                    </button>
+                  )}
+                  {features.showShiftNote && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileToolsOpen(false);
+                        setShiftNoteOpen(true);
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-medium text-[#002D1E] hover:bg-[#F7FBF4]"
+                    >
+                      <MessageSquare size={14} className="text-[#3F7D4C] shrink-0" />
+                      <span>{shiftNote ? "ویرایش یادداشت شیفت" : "یادداشت تحویل شیفت"}</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {canManage && (
+            <button
+              type="button"
+              onClick={() => setOpen((v) => !v)}
+              className="h-9 px-3 rounded-xl bg-[#002D1E] text-white text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+            >
+              <Plus size={13} />
+              <span>قلم جدید</span>
+            </button>
+          )}
+        </div>
+
+        {/* دکمه‌های کامل ابزارها در تبلت و دسکتاپ */}
+        <div className="hidden sm:flex flex-wrap items-center gap-1.5">
           {features.showShiftNote && !shiftNote && !shiftNoteOpen && (
             <button
               type="button"
               onClick={() => setShiftNoteOpen(true)}
-              className="text-[11px] text-[#3F7D4C] bg-[#F7FBF4] border border-[#DCE6D3] rounded-lg px-2 py-1 flex items-center gap-1"
+              className="bg-white border border-[#DCE6D3] text-[#445140] hover:bg-[#F7FBF4] rounded-xl px-2.5 py-2 text-xs flex items-center gap-1.5 font-medium whitespace-nowrap"
             >
-              <MessageSquare size={11} /> یادداشت شیفت
+              <MessageSquare size={13} className="text-[#3F7D4C]" /> یادداشت شیفت
             </button>
           )}
-        </div>
-        <div className="flex flex-wrap items-center gap-1.5">
           {features.showQrScanner && (
             <button
               type="button"
               onClick={() => setQrModalOpen(true)}
-              className="bg-white border border-[#DCE6D3] text-[#002D1E] rounded-lg px-2.5 py-2 text-xs flex items-center gap-1 font-medium"
+              className="bg-white border border-[#DCE6D3] text-[#002D1E] hover:bg-[#F7FBF4] rounded-xl px-2.5 py-2 text-xs flex items-center gap-1.5 font-medium whitespace-nowrap"
             >
-              <QrCode size={13} className="text-[#3F7D4C]" /> اسکن QR / لیبل قفسه
+              <QrCode size={13} className="text-[#3F7D4C]" /> اسکن QR
             </button>
           )}
           {features.showStocktake && (
@@ -3057,7 +3301,7 @@ function Inventory({
                 setStocktakeReview(false);
                 setStocktakeOpen(true);
               }}
-              className="bg-white border border-[#DCE6D3] text-[#002D1E] rounded-lg px-2.5 py-2 text-xs flex items-center gap-1 font-medium"
+              className="bg-white border border-[#DCE6D3] text-[#002D1E] hover:bg-[#F7FBF4] rounded-xl px-2.5 py-2 text-xs flex items-center gap-1.5 font-medium whitespace-nowrap"
             >
               <ClipboardCheck size={13} className="text-[#3F7D4C]" /> انبارگردانی
             </button>
@@ -3066,20 +3310,21 @@ function Inventory({
             <>
               <button
                 onClick={() => setMetaModalOpen(true)}
-                className="bg-white border border-[#DCE6D3] text-[#002D1E] rounded-lg px-2.5 py-2 text-xs flex items-center gap-1 font-medium"
+                className="bg-white border border-[#DCE6D3] text-[#002D1E] hover:bg-[#F7FBF4] rounded-xl px-2.5 py-2 text-xs flex items-center gap-1.5 font-medium whitespace-nowrap"
               >
                 <Layers size={13} /> دسته‌ها و واحدها
               </button>
               <button
                 onClick={() => setOpen((v) => !v)}
-                className="bg-[#002D1E] text-white rounded-lg px-3 py-2 text-xs flex items-center gap-1"
+                className="bg-[#002D1E] text-white rounded-xl px-3.5 py-2 text-xs font-semibold flex items-center gap-1 whitespace-nowrap"
               >
-                <Plus size={12} /> قلم جدید
+                <Plus size={13} /> قلم جدید
               </button>
             </>
           )}
         </div>
       </div>
+
       {open && canManage && (
         <div className="bg-white rounded-2xl border border-[#DCE6D3] p-4 space-y-2">
           <div className="font-semibold text-xs text-[#002D1E]">
@@ -3119,7 +3364,7 @@ function Inventory({
               onChange={(e) => setForm({ ...form, quantity: toEnglishDigits(e.target.value) })}
               inputMode="numeric"
               placeholder="موجودی"
-              className="border rounded-xl px-3 py-2.5 text-sm"
+              className="border rounded-xl px-3 py-2.5 text-sm tabular-nums"
             />
             <input
               value={form.minThreshold}
@@ -3128,22 +3373,23 @@ function Inventory({
               }
               inputMode="numeric"
               placeholder={`حد بحرانی (${defaultMin(form.unit)})`}
-              className="border rounded-xl px-3 py-2.5 text-sm"
+              className="border rounded-xl px-3 py-2.5 text-sm tabular-nums"
             />
           </div>
           <div className="grid grid-cols-2 gap-2">
-            <input
+            <FormattedNumberInput
               value={form.unitPrice}
-              onChange={(e) => setForm({ ...form, unitPrice: toEnglishDigits(e.target.value) })}
-              inputMode="numeric"
+              onChangeValue={(raw) => setForm({ ...form, unitPrice: raw })}
               placeholder="قیمت واحد به تومان (اختیاری)"
-              className="w-full border rounded-xl px-3 py-2 text-xs font-mono"
+              suffix="تومان"
+              showHint={false}
+              className="text-xs py-2"
             />
             <input
               value={form.barcode}
               onChange={(e) => setForm({ ...form, barcode: toEnglishDigits(e.target.value) })}
               placeholder="کد بارکد / قفسه (اختیاری — خودکار)"
-              className="w-full border rounded-xl px-3 py-2 text-xs font-mono"
+              className="w-full border rounded-xl px-3 py-2 text-xs tabular-nums"
             />
           </div>
           <button
@@ -3155,59 +3401,25 @@ function Inventory({
         </div>
       )}
 
-      {/* نوار جستجو با میکروفون صوتی فارسی + فیلترهای سریع پرکاربرد و شمارش دستکش‌محور */}
-      <div>
-        <div className="flex flex-wrap gap-1.5">
-          <button
-            onClick={() => setOnlyLow((v) => !v)}
-            className={`rounded-xl px-2.5 py-2.5 text-xs border whitespace-nowrap ${
-              onlyLow
-                ? "bg-orange-600 text-white border-orange-600"
-                : "bg-white text-[#445140] border-[#DCE6D3]"
-            }`}
-          >
-            فقط کمبود
-          </button>
-          {features.showPinnedAndFastCount && (
-            <>
-              <button
-                type="button"
-                onClick={() => setOnlyPinned((v) => !v)}
-                className={`rounded-xl px-2.5 py-2.5 text-xs border whitespace-nowrap flex items-center gap-1 ${
-                  onlyPinned
-                    ? "bg-amber-500 text-white border-amber-500 font-semibold"
-                    : "bg-white text-[#445140] border-[#DCE6D3]"
-                }`}
-              >
-                <Star size={12} className={onlyPinned ? "fill-white" : "text-amber-500"} />
-                پرکاربردها {pinnedCount > 0 ? `(${pinnedCount})` : ""}
-              </button>
-              <button
-                type="button"
-                onClick={toggleFastCount}
-                title="افزودن دکمه‌های +۵ و -۵ برای شمارش سریع با دستکش در سردخانه"
-                className={`rounded-xl px-2.5 py-2.5 text-xs border whitespace-nowrap flex items-center gap-1 ${
-                  fastCountMode
-                    ? "bg-[#3F7D4C] text-white border-[#3F7D4C] font-semibold"
-                    : "bg-white text-[#445140] border-[#DCE6D3]"
-                }`}
-              >
-                <Zap size={12} /> ±۵ سریع
-              </button>
-            </>
-          )}
-          <div className="flex-1 min-w-[180px] relative">
+      {/* باکس یکپارچه جستجو و فیلترهای مینیمال (موبایل و دسکتاپ) */}
+      <div className="bg-white rounded-2xl border border-[#DCE6D3] p-2.5 sm:p-3 space-y-2">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+          <div className="flex-1 relative">
+            <Search
+              size={14}
+              className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[#6E7D66]"
+            />
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder={
                 features.showVoiceSearch
-                  ? "جستجوی نام، کد قفسه یا صوتی…"
+                  ? "جستجوی کالا، کد قفسه یا صوتی…"
                   : "جستجوی نام کالا…"
               }
-              className={`w-full border rounded-xl pr-3 ${
+              className={`w-full border border-[#DCE6D3] rounded-xl pr-9 ${
                 features.showVoiceSearch ? "pl-16" : "pl-3"
-              } py-2.5 text-sm bg-white`}
+              } py-2 text-xs sm:text-sm bg-[#F7FBF4]`}
             />
             {features.showVoiceSearch && (
               <VoiceSearchButton
@@ -3217,53 +3429,122 @@ function Inventory({
               />
             )}
           </div>
+
+          {/* نوار فیلترهای سریع در یک ردیف تمیز و افقی */}
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            <button
+              type="button"
+              onClick={() => setOnlyLow((v) => !v)}
+              className={`shrink-0 h-8 rounded-xl px-2.5 text-[11px] font-medium border whitespace-nowrap inline-flex items-center gap-1 transition ${
+                onlyLow
+                  ? "bg-orange-600 text-white border-orange-600"
+                  : "bg-[#F7FBF4] text-[#445140] border-[#DCE6D3]"
+              }`}
+            >
+              <span>کمبود</span>
+              {lowCount > 0 && <span className="tabular-nums opacity-90">({lowCount})</span>}
+            </button>
+            <button
+              type="button"
+              onClick={() => setOnlyExpiring((v) => !v)}
+              title="اقلام حساس با انقضای کمتر از ۴۸ ساعت (FEFO)"
+              className={`shrink-0 h-8 rounded-xl px-2.5 text-[11px] font-medium border whitespace-nowrap inline-flex items-center gap-1 transition ${
+                onlyExpiring
+                  ? "bg-red-600 text-white border-red-600 font-semibold"
+                  : expiringCount > 0
+                  ? "bg-red-50 text-red-700 border-red-200"
+                  : "bg-[#F7FBF4] text-[#445140] border-[#DCE6D3]"
+              }`}
+            >
+              <CalendarClock size={11} />
+              <span>انقضا (FEFO)</span>
+              {expiringCount > 0 && (
+                <span className="tabular-nums opacity-90">({expiringCount})</span>
+              )}
+            </button>
+            {features.showPinnedAndFastCount && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setOnlyPinned((v) => !v)}
+                  className={`shrink-0 h-8 rounded-xl px-2.5 text-[11px] font-medium border whitespace-nowrap inline-flex items-center gap-1 transition ${
+                    onlyPinned
+                      ? "bg-amber-500 text-white border-amber-500 font-semibold"
+                      : "bg-[#F7FBF4] text-[#445140] border-[#DCE6D3]"
+                  }`}
+                >
+                  <Star size={11} className={onlyPinned ? "fill-white" : "text-amber-500"} />
+                  <span>پرکاربرد{pinnedCount > 0 ? ` (${pinnedCount})` : ""}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={toggleFastCount}
+                  title="افزودن دکمه‌های +۵ و -۵ برای شمارش سریع"
+                  className={`shrink-0 h-8 rounded-xl px-2.5 text-[11px] font-medium border whitespace-nowrap inline-flex items-center gap-1 tabular-nums transition ${
+                    fastCountMode
+                      ? "bg-[#3F7D4C] text-white border-[#3F7D4C] font-semibold"
+                      : "bg-[#F7FBF4] text-[#445140] border-[#DCE6D3]"
+                  }`}
+                >
+                  <Zap size={11} />
+                  <span>±۵</span>
+                </button>
+              </>
+            )}
+
+            <span className="w-px h-4 bg-[#DCE6D3] shrink-0 mx-0.5" aria-hidden="true" />
+
+            {[
+              ["all", "همه"],
+              ["food", "خوراکی"],
+              ["disposable", "یک‌بارمصرف"],
+            ].map(([k, l]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setGroupFilter(k)}
+                className={`shrink-0 h-8 rounded-xl px-2.5 text-[11px] font-medium border whitespace-nowrap transition ${
+                  groupFilter === k
+                    ? "bg-[#445140] text-white border-[#445140]"
+                    : "bg-white text-[#445140] border-[#DCE6D3]"
+                }`}
+              >
+                {l}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* نوار دسته‌بندی‌ها (فشرده و اسکرول‌پذیر) */}
+        <div className="flex gap-1.5 overflow-x-auto no-scrollbar pt-0.5">
+          {cats.map((c) => (
+            <button
+              key={c}
+              type="button"
+              onClick={() => setCategory(c)}
+              className={`shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-medium border whitespace-nowrap transition ${
+                category === c
+                  ? "bg-[#002D1E] text-white border-[#002D1E]"
+                  : "bg-[#F7FBF4] text-[#445140] border-[#DCE6D3]"
+              }`}
+            >
+              {c}
+            </button>
+          ))}
         </div>
       </div>
 
-      <div className="flex gap-1.5 overflow-x-auto pb-1">
-        {cats.map((c) => (
-          <button
-            key={c}
-            onClick={() => setCategory(c)}
-            className={`shrink-0 rounded-lg px-3 py-1.5 text-[11px] border ${
-              category === c
-                ? "bg-[#002D1E] text-white border-[#002D1E]"
-                : "bg-white text-[#445140] border-[#DCE6D3]"
-            }`}
-          >
-            {c}
-          </button>
-        ))}
-      </div>
-      <div className="flex gap-1.5">
-        {[
-          ["all", "همه"],
-          ["food", "خوراکی‌ها"],
-          ["disposable", "یک‌بار مصرف"],
-        ].map(([k, l]) => (
-          <button
-            key={k}
-            onClick={() => setGroupFilter(k)}
-            className={`flex-1 rounded-lg py-1.5 text-[11px] border ${
-              groupFilter === k
-                ? "bg-[#445140] text-white border-[#445140]"
-                : "bg-white text-[#445140] border-[#DCE6D3]"
-            }`}
-          >
-            {l}
-          </button>
-        ))}
-      </div>
       <div className="space-y-3">
         {grouped.map((g) => (
           <div
             key={g.cat}
             className="bg-white rounded-2xl border border-[#DCE6D3] overflow-hidden"
           >
-            <div className="px-3 py-2 bg-[#F7FBF4] border-b border-[#DCE6D3] text-xs font-semibold text-[#002D1E] flex items-center justify-between">
+            <div className="px-3.5 py-2 bg-[#F7FBF4] border-b border-[#DCE6D3] text-xs font-semibold text-[#002D1E] flex items-center justify-between">
               <span>{g.cat}</span>
-              <span className="text-[11px] text-gray-500">{g.items.length} قلم</span>
+              <span className="text-[11px] text-gray-500 tabular-nums">{g.items.length} قلم</span>
             </div>
+            <div className="grid grid-cols-1 xl:grid-cols-2">
             {g.items.map((it) => {
               const low = Number(it.quantity) <= Number(it.minThreshold);
               const isPicked = !!suggestions.find((x) => x.itemId === it.id);
@@ -3274,7 +3555,7 @@ function Inventory({
               return (
                 <div
                   key={it.id}
-                  className={`px-3 py-2.5 border-b last:border-0 ${
+                  className={`px-3 py-2.5 border-b border-[#DCE6D3] xl:odd:border-l ${
                     isPinned ? "bg-amber-50/35" : ""
                   }`}
                 >
@@ -3332,6 +3613,25 @@ function Inventory({
                         ? ` · ارزش: ${(Number(it.quantity) * Number(it.unitPrice)).toLocaleString("fa-IR")} ت`
                         : ""}
                     </span>
+                    {it.expiresAt &&
+                      (() => {
+                        const exp = classifyExpiryStatus(it.expiresAt);
+                        const toneCls =
+                          exp.status === "expired" || exp.status === "urgent_24h"
+                            ? "bg-red-50 text-red-700 border-red-200 font-semibold"
+                            : exp.status === "soon_48h"
+                            ? "bg-amber-50 text-amber-800 border-amber-200 font-semibold"
+                            : "bg-[#F7FBF4] text-[#445140] border-[#DCE6D3]";
+                        return (
+                          <span
+                            title={`تاریخ انقضا: ${persianDateFromIso(it.expiresAt)}`}
+                            className={`inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded-md border ${toneCls}`}
+                          >
+                            <CalendarClock size={10} />
+                            <span>{exp.label}</span>
+                          </span>
+                        );
+                      })()}
                   </div>
                   <div className="flex items-center justify-between gap-1.5 mt-2">
                     <div className="flex items-center gap-1">
@@ -3346,7 +3646,7 @@ function Inventory({
                               c !== undefined && c !== "" ? Number(c) : Number(it.quantity) || 0;
                             onQty(it.id, Math.max(0, cur - 5));
                           }}
-                          className="px-2 py-2 rounded-lg bg-[#F7FBF4] border border-[#DCE6D3] text-[11px] font-mono font-bold text-[#002D1E]"
+                          className="px-2 py-2 rounded-lg bg-[#F7FBF4] border border-[#DCE6D3] text-[11px] tabular-nums font-bold text-[#002D1E]"
                         >
                           -۵
                         </button>
@@ -3368,7 +3668,7 @@ function Inventory({
                         qtyKey={it.id}
                         value={it.quantity}
                         onCommit={(v) => onQty(it.id, v)}
-                        className={`w-14 text-center border rounded-lg py-2 text-sm ${
+                        className={`w-14 text-center border rounded-lg py-2 text-sm tabular-nums ${
                           low ? "border-orange-300 bg-orange-50" : "border-[#DCE6D3]"
                         }`}
                       />
@@ -3396,7 +3696,7 @@ function Inventory({
                               c !== undefined && c !== "" ? Number(c) : Number(it.quantity) || 0;
                             onQty(it.id, cur + 5);
                           }}
-                          className="px-2 py-2 rounded-lg bg-[#F7FBF4] border border-[#DCE6D3] text-[11px] font-mono font-bold text-[#3F7D4C]"
+                          className="px-2 py-2 rounded-lg bg-[#F7FBF4] border border-[#DCE6D3] text-[11px] tabular-nums font-bold text-[#3F7D4C]"
                         >
                           +۵
                         </button>
@@ -3464,6 +3764,7 @@ function Inventory({
                 </div>
               );
             })}
+            </div>
           </div>
         ))}
         {!grouped.length && (
@@ -3504,7 +3805,7 @@ function Inventory({
                 </span>
                 <span>
                   دسته: <b>{kardexItem.category}</b> · موجودی فعلی:{" "}
-                  <b className="font-mono">
+                  <b className="tabular-nums">
                     {kardexItem.quantity} {kardexItem.unit}
                   </b>
                 </span>
@@ -3537,7 +3838,7 @@ function Inventory({
                           }`}
                         />
                         <span>{ev.typeLabel}</span>
-                        <span className="text-[10px] font-mono text-gray-500">
+                        <span className="text-[10px] tabular-nums text-gray-500">
                           ({ev.reference})
                         </span>
                       </div>
@@ -3547,7 +3848,7 @@ function Inventory({
                       </div>
                     </div>
                     <span
-                      className={`font-mono font-bold px-2 py-1 rounded-lg text-xs shrink-0 ${
+                      className={`tabular-nums font-bold px-2 py-1 rounded-lg text-xs shrink-0 ${
                         ev.type === "in"
                           ? "bg-green-50 text-green-700 border border-green-200"
                           : "bg-red-50 text-red-700 border border-red-200"
@@ -3570,8 +3871,17 @@ function Inventory({
           onClose={() => setWasteItem(null)}
         >
           <div className="space-y-3">
-            <div className="text-xs text-gray-600 bg-[#F7FBF4] border border-[#DCE6D3] rounded-xl p-2.5">
-              موجودی فعلی: <b>{wasteItem.quantity} {wasteItem.unit}</b> (با ثبت ضایعات، این مقدار از موجودی کسر و در گزارش ضایعات ثبت می‌شود)
+            <div className="flex items-center justify-between gap-2 text-xs text-gray-600 bg-[#F7FBF4] border border-[#DCE6D3] rounded-xl px-3 py-2">
+              <span>
+                موجودی فعلی: <b>{wasteItem.quantity} {wasteItem.unit}</b>
+              </span>
+              <SectionHelpPopover
+                title="ثبت ضایعات"
+                size="sm"
+                tips={[
+                  "با ثبت ضایعات، مقدار واردشده به‌صورت خودکار از موجودی فعلی کسر و در دفتر گزارش ضایعات ثبت می‌شود.",
+                ]}
+              />
             </div>
             <div>
               <label className="text-xs text-[#445140]">مقدار ضایعات ({wasteItem.unit})</label>
@@ -3579,7 +3889,7 @@ function Inventory({
                 value={wasteQty}
                 onChange={(e) => setWasteQty(toEnglishDigits(e.target.value))}
                 inputMode="numeric"
-                className="mt-1 w-full border rounded-xl px-3 py-2.5 text-sm font-mono text-center"
+                className="mt-1 w-full border rounded-xl px-3 py-2.5 text-sm tabular-nums text-center"
               />
             </div>
             <div>
@@ -3625,8 +3935,16 @@ function Inventory({
           <div className="space-y-3">
             {!stocktakeReview ? (
               <>
-                <div className="text-xs text-[#445140] bg-[#F7FBF4] border border-[#DCE6D3] rounded-xl p-2.5 leading-5">
-                  <b>حالت شمارش واقعی (بدون نمایش موجودی سیستم):</b> تعداد واقعی هر کالا در قفسه را وارد کنید. فقط کالاهایی که عدد وارد کنید بررسی می‌شوند.
+                <div className="flex items-center justify-between gap-2 text-xs text-[#002D1E] bg-[#F7FBF4] border border-[#DCE6D3] rounded-xl px-3 py-2">
+                  <span className="font-semibold">حالت شمارش واقعی (کور)</span>
+                  <SectionHelpPopover
+                    title="راهنمای انبارگردانی"
+                    size="sm"
+                    tips={[
+                      "در حالت شمارش کور، موجودی سیستم پنهان است تا شمارش واقعی قفسه بدون خطا ثبت شود.",
+                      "فقط کالاهایی که برایشان عدد وارد کنید در مرحلهٔ بررسی مغایرت لحاظ می‌شوند.",
+                    ]}
+                  />
                 </div>
                 <div className="max-h-80 overflow-auto divide-y border border-[#DCE6D3] rounded-xl">
                   {filtered.map((it) => (
@@ -3654,7 +3972,7 @@ function Inventory({
                           }
                           inputMode="numeric"
                           placeholder="شمارش…"
-                          className="w-20 border rounded-lg px-2 py-1.5 text-center font-mono text-xs"
+                          className="w-20 border rounded-lg px-2 py-1.5 text-center tabular-nums text-xs"
                         />
                         <span className="text-[11px] text-gray-500 w-10">{it.unit}</span>
                       </div>
@@ -3698,7 +4016,7 @@ function Inventory({
                           </div>
                         </div>
                         <span
-                          className={`font-mono px-2 py-1 rounded-lg text-xs font-bold ${
+                          className={`tabular-nums px-2 py-1 rounded-lg text-xs font-bold ${
                             d.diff < 0
                               ? "bg-red-50 text-red-700 border border-red-200"
                               : "bg-green-50 text-green-700 border border-green-200"
@@ -3770,7 +4088,7 @@ function Inventory({
                   })
                 }
                 inputMode="numeric"
-                className="border rounded-xl px-2 py-2.5 text-sm text-center"
+                className="border rounded-xl px-2 py-2.5 text-sm text-center tabular-nums"
               />
               <input
                 value={editing.minThreshold}
@@ -3781,24 +4099,27 @@ function Inventory({
                   })
                 }
                 inputMode="numeric"
-                className="border rounded-xl px-2 py-2.5 text-sm text-center"
+                className="border rounded-xl px-2 py-2.5 text-sm text-center tabular-nums"
               />
             </div>
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="text-[11px] text-gray-500">قیمت واحد به تومان (اختیاری)</label>
-                <input
-                  value={editing.unitPrice || ""}
-                  onChange={(e) =>
-                    setEditing({
-                      ...editing,
-                      unitPrice: Number(toEnglishDigits(e.target.value)) || 0,
-                    })
-                  }
-                  inputMode="numeric"
-                  placeholder="مثلاً 180000"
-                  className="mt-1 w-full border rounded-xl px-3 py-2 text-xs font-mono"
-                />
+                <div className="mt-1">
+                  <FormattedNumberInput
+                    value={editing.unitPrice || ""}
+                    onChangeValue={(raw) =>
+                      setEditing({
+                        ...editing,
+                        unitPrice: Number(raw) || 0,
+                      })
+                    }
+                    placeholder="مثلاً 180,000"
+                    suffix="تومان"
+                    showHint={false}
+                    className="text-xs py-2"
+                  />
+                </div>
               </div>
               <div>
                 <label className="text-[11px] text-gray-500">کد قفسه / بارکد (اختیاری)</label>
@@ -3811,9 +4132,68 @@ function Inventory({
                     })
                   }
                   placeholder={itemSkuCode(editing)}
-                  className="mt-1 w-full border rounded-xl px-3 py-2 text-xs font-mono"
+                  className="mt-1 w-full border rounded-xl px-3 py-2 text-xs tabular-nums"
                 />
               </div>
+            </div>
+            <div className="bg-[#F7FBF4] border border-[#DCE6D3] rounded-xl p-2.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[11px] font-semibold text-[#002D1E] flex items-center gap-1">
+                  <CalendarClock size={12} className="text-[#3F7D4C]" />
+                  <span>تاریخ انقضا (FEFO — برای اقلام حساس)</span>
+                </label>
+                {editing.expiresAt && (
+                  <span className="text-[10px] text-[#3F7D4C] font-medium tabular-nums">
+                    {persianDateFromIso(editing.expiresAt)}
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <input
+                  type="date"
+                  value={editing.expiresAt || ""}
+                  onChange={(e) =>
+                    setEditing({
+                      ...editing,
+                      expiresAt: e.target.value || undefined,
+                    })
+                  }
+                  className="flex-1 min-w-[140px] border border-[#DCE6D3] rounded-lg px-2.5 py-1.5 text-xs bg-white tabular-nums"
+                />
+                {[
+                  [2, "+۲ روز"],
+                  [5, "+۵ روز"],
+                  [14, "+۱۴ روز"],
+                ].map(([days, lbl]) => (
+                  <button
+                    key={String(days)}
+                    type="button"
+                    onClick={() =>
+                      setEditing({
+                        ...editing,
+                        expiresAt: isoDaysFromNow(Number(days)),
+                      })
+                    }
+                    className="px-2 py-1.5 rounded-lg bg-white border border-[#DCE6D3] text-[10px] font-medium text-[#002D1E] hover:bg-[#EAF6F3]"
+                  >
+                    {lbl}
+                  </button>
+                ))}
+                {editing.expiresAt && (
+                  <button
+                    type="button"
+                    onClick={() => setEditing({ ...editing, expiresAt: undefined })}
+                    className="px-2 py-1.5 rounded-lg bg-white border border-red-200 text-[10px] text-red-600"
+                  >
+                    پاک
+                  </button>
+                )}
+              </div>
+              {isPerishableCategory(editing.category) && !editing.expiresAt && (
+                <div className="text-[10px] text-[#6E7D66]">
+                  این دسته جزو اقلام حساس است؛ ثبت تاریخ انقضا هشدار ۲۴ تا ۴۸ ساعته را فعال می‌کند.
+                </div>
+              )}
             </div>
             <button
               onClick={saveEdit}
@@ -4002,18 +4382,24 @@ function Orders({
     return 0;
   });
 
-  const smartRecommendations = useMemo(
-    () => computeSmartOrderSuggestions(inventory, orders, activeLocation),
-    [inventory, orders, activeLocation]
+  const [autoOrderMode, setAutoOrderMode] = useState<DayDemandMode>("auto");
+  const autoOrderPlan = useMemo(
+    () => computeAutoOrderPlan(inventory, orders, activeLocation, autoOrderMode),
+    [inventory, orders, activeLocation, autoOrderMode]
   );
+  const smartRecommendations = autoOrderPlan.recommendations;
 
   const applySmartRecommendations = () => {
     const next: Record<string, number> = { ...selected };
     smartRecommendations.forEach((rec) => {
-      next[rec.itemId] = rec.quantity;
+      next[rec.itemId] = rec.recommendedQty;
     });
     setSelected(next);
-    setFlash(`${smartRecommendations.length} قلم کسری و پرمصرف به‌صورت هوشمند انتخاب شد.`);
+    setFlash(
+      `${smartRecommendations.length} قلم بر اساس الگوی مصرف ۱۴ روزه (${
+        autoOrderPlan.effectiveMode === "weekend" ? "آخر هفته" : "روز عادی"
+      }) انتخاب شد.`
+    );
   };
 
   const centralStockFor = (name: string) => {
@@ -4157,34 +4543,84 @@ function Orders({
 
       {mode === "new" && (isBranch || isCEO) ? (
         <div className="space-y-2 pb-20">
-          {/* پیشنهاد هوشمند سفارش بر اساس کمبود و میانگین مصرف */}
-          {features.showSmartOrderTools && smartRecommendations.length > 0 && (
-            <div className="bg-[#F7FBF4] border border-[#DCE6D3] rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <div className="font-semibold text-xs text-[#002D1E] flex items-center gap-1.5">
+          {/* پیشنهاد خودکار مقدار سفارش (Auto-Order ۱۴ روزه + آخر هفته) */}
+          {features.showSmartOrderTools && (
+            <div className="bg-[#F7FBF4] border border-[#DCE6D3] rounded-2xl p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
                   <Sparkles size={14} className="text-[#3F7D4C]" />
-                  پیشنهاد هوشمند سفارش ({smartRecommendations.length} قلم زیر حد بحرانی)
+                  <span className="font-semibold text-xs text-[#002D1E]">
+                    پیشنهاد خودکار مقدار سفارش ({smartRecommendations.length} قلم)
+                  </span>
+                  <SectionHelpPopover
+                    title="محاسبه خودکار سفارش (Auto-Order)"
+                    size="sm"
+                    tips={[
+                      "میانگین مصرف ۲ هفته اخیر این شعبه با تفکیک روزهای عادی و آخر هفته (پنجشنبه و جمعه) محاسبه می‌شود.",
+                      "حالت «خودکار» بر اساس روز هفته فعلی، ضریب شلوغی آخر هفته را اعمال می‌کند و پیش از ثبت می‌توانید تمام اعداد را ویرایش کنید.",
+                    ]}
+                  />
                 </div>
-                <div className="text-[11px] text-[#445140] mt-0.5">
-                  محاسبه‌شده بر اساس کسری انبار و میانگین سفارش‌های قبلی این شعبه
+                <button
+                  type="button"
+                  disabled={smartRecommendations.length === 0}
+                  onClick={applySmartRecommendations}
+                  className="bg-[#3F7D4C] hover:bg-[#2F6A3C] disabled:opacity-50 text-white rounded-xl px-3 py-2 text-xs font-semibold whitespace-nowrap transition"
+                >
+                  {smartRecommendations.length > 0 ? "پر کردن هوشمند فرم" : "موجودی کافی است"}
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#DCE6D3]">
+                <div className="inline-flex items-center gap-1 bg-white border border-[#DCE6D3] rounded-xl p-0.5">
+                  {(
+                    [
+                      ["auto", "خودکار"],
+                      ["weekday", "روز عادی"],
+                      ["weekend", "آخر هفته (پنجشنبه/جمعه)"],
+                    ] as Array<[DayDemandMode, string]>
+                  ).map(([m, label]) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setAutoOrderMode(m)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition ${
+                        autoOrderMode === m
+                          ? "bg-[#002D1E] text-white"
+                          : "text-[#445140] hover:bg-[#F7FBF4]"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <div className="text-[11px] text-[#445140] tabular-nums">
+                  الگوی فعال:{" "}
+                  <span className="font-semibold text-[#002D1E]">
+                    {autoOrderPlan.effectiveMode === "weekend"
+                      ? `پیک آخر هفته (ضریب ×${autoOrderPlan.weekendMultiplier.toFixed(2)})`
+                      : "روز عادی"}
+                  </span>{" "}
+                  · میانگین {autoOrderPlan.analyzedOrdersCount} سفارش ۱۴ روز اخیر
                 </div>
               </div>
-              <button
-                onClick={applySmartRecommendations}
-                className="bg-[#3F7D4C] text-white rounded-xl px-3 py-2 text-xs font-semibold whitespace-nowrap"
-              >
-                پر کردن هوشمند فرم
-              </button>
             </div>
           )}
 
-          {/* قالب‌های سفارش آماده (Saved Order Templates) */}
+          {/* قالب‌های سفارش آماده */}
           {features.showSmartOrderTools && (
             <div className="bg-white border border-[#DCE6D3] rounded-2xl p-3 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="text-xs font-semibold text-[#002D1E] flex items-center gap-1.5">
                   <Bookmark size={13} className="text-[#3F7D4C]" />
-                  قالب‌های سفارش آماده ({templates.length})
+                  <span>قالب‌های آماده ({templates.length})</span>
+                  <SectionHelpPopover
+                    title="قالب‌های سفارش آماده"
+                    size="sm"
+                    tips={[
+                      "اقلام پرتکرار را در فرم انتخاب کنید و به‌عنوان قالب ذخیره کنید تا در دفعات بعد با یک لمس پر شود.",
+                      "همچنین در تب پیگیری سفارش‌ها می‌توانید با دکمهٔ «تکرار سفارش» سفارش‌های قبلی را بازخوانی کنید.",
+                    ]}
+                  />
                 </div>
                 {selectedCount > 0 && !showTplForm && (
                   <button
@@ -4192,7 +4628,7 @@ function Orders({
                     onClick={() => setShowTplForm(true)}
                     className="text-[11px] text-[#3F7D4C] bg-[#F7FBF4] border border-[#DCE6D3] rounded-lg px-2.5 py-1 font-medium"
                   >
-                    + ذخیره انتخاب فعلی به‌عنوان قالب ({selectedCount} قلم)
+                    + ذخیره به‌عنوان قالب ({selectedCount} قلم)
                   </button>
                 )}
               </div>
@@ -4251,23 +4687,25 @@ function Orders({
                   ))}
                 </div>
               ) : (
-                <div className="text-[11px] text-gray-500">
-                  می‌توانید اقلام پرتکرار را در فرم انتخاب کنید و به‌عنوان «قالب آماده» ذخیره کنید یا از دکمهٔ «تکرار سفارش» روی سفارش‌های قبلی استفاده کنید.
-                </div>
+                <div className="text-[11px] text-gray-400">هنوز قالبی ذخیره نشده است.</div>
               )}
             </div>
           )}
 
           {(isManager || isCEO) && suggested.length > 0 && (
-            <div className="bg-orange-50 border border-orange-200 rounded-2xl p-4">
+            <div className="bg-orange-50 border border-orange-200 rounded-2xl p-3.5">
               <div className="flex items-center justify-between gap-2">
-                <div>
+                <div className="flex items-center gap-1.5">
                   <div className="font-semibold text-sm text-orange-800">
-                    درخواست‌های ثبت‌شده توسط کارکنان ({suggested.length})
+                    درخواست کارکنان ({suggested.length})
                   </div>
-                  <div className="text-[11px] text-orange-700 mt-1">
-                    مقادیر را بررسی و در صورت نیاز کم‌وزیاد کن، سپس تأیید نهایی بزن.
-                  </div>
+                  <SectionHelpPopover
+                    title="درخواست‌های کارکنان"
+                    size="sm"
+                    tips={[
+                      "با زدن «انتقال به فرم» مقادیر پیشنهادی کارکنان به فرم سفارش منتقل می‌شوند تا پس از بررسی و اصلاح نهایی ثبت کنید.",
+                    ]}
+                  />
                 </div>
                 <button
                   onClick={useSuggestions}
@@ -4423,6 +4861,20 @@ function Orders({
         </div>
       ) : (
         <div className="space-y-3 pb-10">
+          <div className="flex items-center justify-between gap-2 px-1">
+            <h2 className="text-sm font-bold text-[#002D1E]">
+              سفارش‌های مرکزی ({orders.length})
+            </h2>
+            <SectionHelpPopover
+              title="راهنمای سفارش‌های مرکزی"
+              size="sm"
+              tips={[
+                "مسئول مرکزی با «شروع بارگیری» چک‌لیست اقلام را آماده و در صورت کسری، مقدار ارسالی را اصلاح می‌کند.",
+                "شعبه پس از دریافت بار می‌تواند «تأیید دریافت کامل» یا «ثبت کسری/مغایرت تحویل» را ثبت کند تا موجودی دقیقاً به‌روزرسانی شود.",
+                "از «چاپ حواله» برای پرینت رسید تحویل بار و از «تکرار سفارش» برای ثبت سریع مجدد استفاده کنید.",
+              ]}
+            />
+          </div>
           {canCentralAct && aggregateList.length > 0 && (
             <div className="bg-white rounded-2xl border border-[#DCE6D3] p-4">
               <div className="font-semibold text-sm text-[#002D1E]">
@@ -4435,7 +4887,7 @@ function Orders({
                     className="flex justify-between text-xs border-b last:border-0 py-1"
                   >
                     <span>{a.name}</span>
-                    <span className="font-mono">
+                    <span className="tabular-nums">
                       {a.total} {a.unit}{" "}
                       <span className="text-gray-400">({a.orders} سفارش)</span>
                     </span>
@@ -4464,7 +4916,7 @@ function Orders({
                   <div>
                     <div className="text-sm font-semibold text-[#002D1E] flex items-center gap-1.5">
                       <span>
-                        سفارش <span className="font-mono">{orderCode(o.id)}</span>
+                        سفارش <span className="tabular-nums">{orderCode(o.id)}</span>
                       </span>
                       {o.hasDiscrepancy && (
                         <span className="text-[10px] bg-orange-100 text-orange-800 border border-orange-300 rounded px-1.5 py-0.5 font-normal">
@@ -4501,7 +4953,7 @@ function Orders({
                     return (
                       <div key={l.itemId} className="flex justify-between gap-2 items-center">
                         <span className="min-w-0 break-words">{l.name}</span>
-                        <div className="flex items-center gap-1.5 shrink-0 font-mono text-gray-600">
+                        <div className="flex items-center gap-1.5 shrink-0 tabular-nums text-gray-600">
                           <span>
                             {l.quantity} {l.unit}
                           </span>
@@ -4642,11 +5094,18 @@ function Orders({
           wide
         >
           <div className="space-y-3">
-            <div className="text-[11px] text-gray-500 flex justify-between">
+            <div className="text-[11px] text-gray-500 flex items-center justify-between gap-2">
               <span>
                 {checkedCount} از {checklistOrderObj.items.length} قلم آماده شد
               </span>
-              <span>در صورت کسری انبار، عدد «مقدار ارسالی» را تغییر دهید</span>
+              <SectionHelpPopover
+                title="چک‌لیست بارگیری"
+                size="sm"
+                tips={[
+                  "در صورت کسری انبار مرکزی، عدد «ارسالی» را پیش از تکمیل تغییر دهید.",
+                  "با ثبت ارسال، مقدار واقعی ارسالی از انبار مرکزی کسر می‌شود و پیامک با مقادیر واقعی آماده می‌گردد.",
+                ]}
+              />
             </div>
             <div className="w-full bg-gray-100 rounded-full h-1.5">
               <div
@@ -4759,9 +5218,6 @@ function Orders({
             >
               تکمیل بارگیری و ثبت ارسال
             </button>
-            <div className="text-[11px] text-gray-500">
-              با ثبت ارسال، مقدار واقعی ارسالی از انبار مرکزی کسر می‌شود و پیامک با مقادیر واقعی آماده می‌گردد.
-            </div>
           </div>
         </Modal>
       )}
@@ -4774,8 +5230,15 @@ function Orders({
           wide
         >
           <div className="space-y-3">
-            <div className="text-xs text-[#445140] bg-[#F7FBF4] border border-[#DCE6D3] rounded-xl p-2.5">
-              مقدار واقعی تحویل‌گرفته‌شده در شعبه را وارد کنید. فقط همان مقدار واقعی به موجودی انبار شعبه اضافه می‌شود.
+            <div className="flex items-center justify-between gap-2 text-xs text-[#002D1E] bg-[#F7FBF4] border border-[#DCE6D3] rounded-xl px-3 py-2">
+              <span className="font-semibold">مقادیر واقعی تحویل‌گرفته‌شده</span>
+              <SectionHelpPopover
+                title="ثبت مغایرت تحویل"
+                size="sm"
+                tips={[
+                  "مقدار واقعی تحویل‌گرفته‌شده در شعبه را وارد کنید؛ فقط همان مقدار واقعی به موجودی انبار شعبه اضافه و مغایرت در گزارش‌ها ثبت می‌شود.",
+                ]}
+              />
             </div>
             <div className="max-h-72 overflow-auto divide-y border border-[#DCE6D3] rounded-xl">
               {receiveModalOrder.items.map((l: any) => {
@@ -4895,15 +5358,15 @@ function Orders({
                 <tbody className="divide-y">
                   {printOrder.items.map((l: any, idx: number) => (
                     <tr key={l.itemId}>
-                      <td className="py-1.5 px-2 font-mono">{idx + 1}</td>
+                      <td className="py-1.5 px-2 tabular-nums">{idx + 1}</td>
                       <td className="py-1.5 px-2 font-medium">{l.name}</td>
-                      <td className="py-1.5 px-2 text-center font-mono">
+                      <td className="py-1.5 px-2 text-center tabular-nums">
                         {l.quantity} {l.unit}
                       </td>
-                      <td className="py-1.5 px-2 text-center font-mono">
+                      <td className="py-1.5 px-2 text-center tabular-nums">
                         {l.shippedQty !== undefined ? `${l.shippedQty} ${l.unit}` : "—"}
                       </td>
-                      <td className="py-1.5 px-2 text-center font-mono">
+                      <td className="py-1.5 px-2 text-center tabular-nums">
                         {l.receivedQty !== undefined ? `${l.receivedQty} ${l.unit}` : "☐"}
                       </td>
                     </tr>
@@ -5013,13 +5476,20 @@ function Users({
   };
 
   return (
-    <div className="space-y-3">
+    <div className="grid grid-cols-1 lg:grid-cols-[340px_1fr] gap-3 items-start">
       <div className="bg-white rounded-2xl border border-[#DCE6D3] p-4">
-        <div className="font-semibold text-[#002D1E]">مدیریت کاربران</div>
-        <div className="text-[11px] text-gray-500 mt-1 mb-3">
-          {isCEO
-            ? "مدیرعامل بر تمام کاربران شعب، مرکزی و انبار نظارت دارد."
-            : `سرپرست فقط کارمندهای ${LOCATIONS[identity.location]} را مدیریت می‌کند.`}
+        <div className="flex items-center justify-between gap-2 mb-3">
+          <div className="font-semibold text-[#002D1E]">مدیریت کاربران</div>
+          <SectionHelpPopover
+            title="مدیریت کاربران"
+            size="sm"
+            tips={[
+              isCEO
+                ? "مدیرعامل می‌تواند کاربران تمام شعب، شعبه مرکزی و انبار را بسازد یا ویرایش کند."
+                : `سرپرست فقط کارمندهای ${LOCATIONS[identity.location]} را مدیریت می‌کند.`,
+              "رمز موقت باید حداقل ۶ کاراکتر باشد و ثبت شماره موبایل برای ارسال پیامک سفارش‌ها لازم است.",
+            ]}
+          />
         </div>
         <div className="grid gap-2">
           <input
@@ -5032,14 +5502,14 @@ function Users({
             value={form.code}
             onChange={(e) => setForm({ ...form, code: e.target.value })}
             placeholder="کد پرسنلی"
-            className="border rounded-xl px-3 py-2.5 text-sm"
+            className="border rounded-xl px-3 py-2.5 text-sm tabular-nums"
           />
           <input
             value={form.phone}
             onChange={(e) => setForm({ ...form, phone: e.target.value })}
             inputMode="numeric"
             placeholder="شمارهٔ موبایل (برای پیامک)"
-            className="border rounded-xl px-3 py-2.5 text-sm font-mono"
+            className="border rounded-xl px-3 py-2.5 text-sm tabular-nums"
           />
           <input
             type="password"
@@ -5048,7 +5518,7 @@ function Users({
             placeholder="رمز موقت (حداقل ۶ کاراکتر)"
             className="border rounded-xl px-3 py-2.5 text-sm"
           />
-          {isCEO && (
+          {isCEO ? (
             <div className="grid grid-cols-2 gap-2">
               <select
                 value={form.location}
@@ -5073,9 +5543,20 @@ function Users({
                 className="border rounded-xl px-3 py-2.5 text-sm bg-white"
               >
                 <option value="branch_manager">سرپرست شعبه</option>
+                <option value="accountant">مسئول مالی / حسابدار</option>
+                <option value="cashier">صندوقدار</option>
                 <option value="staff">کارمند</option>
               </select>
             </div>
+          ) : (
+            <select
+              value={form.role}
+              onChange={(e) => setForm({ ...form, role: e.target.value })}
+              className="border rounded-xl px-3 py-2.5 text-sm bg-white"
+            >
+              <option value="staff">کارمند</option>
+              <option value="cashier">صندوقدار</option>
+            </select>
           )}
           <button
             onClick={create}
@@ -5110,9 +5591,9 @@ function Users({
               <div className="text-[11px] text-gray-500">
                 کد {u.code} · {u.locationLabel} · {u.roleLabel}
               </div>
-              <div className="text-[11px] font-mono text-gray-500">
+              <div className="text-[11px] tabular-nums text-gray-500">
                 {u.phone || (
-                  <span className="text-orange-600 font-sans">بدون شمارهٔ موبایل</span>
+                  <span className="text-orange-600">بدون شمارهٔ موبایل</span>
                 )}
               </div>
             </div>
@@ -5158,7 +5639,7 @@ function Users({
               onChange={(e) => setEditing({ ...editing, phone: e.target.value })}
               inputMode="numeric"
               placeholder="شمارهٔ موبایل"
-              className="w-full border rounded-xl px-3 py-2.5 text-sm font-mono"
+              className="w-full border rounded-xl px-3 py-2.5 text-sm tabular-nums"
             />
             <input
               type="password"
@@ -5167,6 +5648,33 @@ function Users({
               placeholder="رمز جدید (اختیاری)"
               className="w-full border rounded-xl px-3 py-2.5 text-sm"
             />
+            {editing.role !== "ceo" && (
+              <div className={isCEO ? "grid grid-cols-2 gap-2" : ""}>
+                {isCEO && (
+                  <select
+                    value={editing.location || "branch1"}
+                    onChange={(e) => setEditing({ ...editing, location: e.target.value })}
+                    className="w-full border rounded-xl px-3 py-2.5 text-sm bg-white"
+                  >
+                    {Object.entries(LOCATIONS).map(([k, v]) => (
+                      <option key={k} value={k}>
+                        {v}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <select
+                  value={editing.role || "staff"}
+                  onChange={(e) => setEditing({ ...editing, role: e.target.value })}
+                  className="w-full border rounded-xl px-3 py-2.5 text-sm bg-white"
+                >
+                  {isCEO && <option value="branch_manager">سرپرست شعبه</option>}
+                  {isCEO && <option value="accountant">مسئول مالی / حسابدار</option>}
+                  <option value="cashier">صندوقدار</option>
+                  <option value="staff">کارمند</option>
+                </select>
+              </div>
+            )}
             <label className="flex items-center gap-2 text-xs">
               <input
                 type="checkbox"
@@ -5224,966 +5732,25 @@ function SmsSettings({
   onTest: () => void;
   onRetry: (e: any) => void;
 }) {
-  const canEdit = identity.role === "ceo";
-  const [testTo, setTestTo] = useState("09121112233");
-  const [testOut, setTestOut] = useState<Record<string, any>>({});
-
-  // فرم شخصی‌سازی برند، لوگو، تم رنگی، دارک‌مود و نمایش امکانات (White-Label)
-  const [brandForm, setBrandForm] = useState<BrandConfig>(
-    brandConfig || DEFAULT_BRAND_CONFIG
-  );
-  const [newLocKey, setNewLocKey] = useState("");
-  const [newLocLabel, setNewLocLabel] = useState("");
-  const [brandSaved, setBrandSaved] = useState("");
-  const [logoError, setLogoError] = useState("");
-  const logoInputRef = useRef<HTMLInputElement | null>(null);
-
-  useEffect(() => {
-    if (brandConfig) setBrandForm(brandConfig);
-  }, [brandConfig]);
-
-  const currentFeatures = resolveBrandFeatures(brandForm);
-  const currentTheme = resolveBrandTheme(brandForm.themeId);
-
-  const toggleFeature = (key: keyof BrandFeatures) => {
-    if (!canEdit) return;
-    const nextFeatures: BrandFeatures = {
-      ...currentFeatures,
-      [key]: !currentFeatures[key],
-    };
-    const nextBrand: BrandConfig = {
-      ...brandForm,
-      features: nextFeatures,
-    };
-    setBrandForm(nextBrand);
-    onSaveBrandConfig(nextBrand);
-  };
-
-  const applyFeaturesPreset = (mode: "all" | "simple") => {
-    if (!canEdit) return;
-    const nextFeatures: BrandFeatures =
-      mode === "all"
-        ? { ...DEFAULT_BRAND_FEATURES }
-        : {
-            showVoiceSearch: false,
-            showQrScanner: false,
-            showPinnedAndFastCount: true,
-            showShiftNote: false,
-            showStocktake: true,
-            showWasteAndKardex: false,
-            showSmartOrderTools: false,
-            showReportsTab: true,
-            showHrDepartment: true,
-          };
-    const nextBrand: BrandConfig = {
-      ...brandForm,
-      features: nextFeatures,
-    };
-    setBrandForm(nextBrand);
-    onSaveBrandConfig(nextBrand);
-    setBrandSaved(
-      mode === "all"
-        ? "تمام امکانات پیشرفته فعال شدند."
-        : "حالت ساده و خلوت فعال شد (گزینه‌های فرعی پنهان شدند)."
-    );
-    setTimeout(() => setBrandSaved(""), 4000);
-  };
-
-  const selectThemeLive = (themeId: BrandConfig["themeId"]) => {
-    if (!canEdit) return;
-    const nextBrand: BrandConfig = {
-      ...brandForm,
-      themeId,
-    };
-    setBrandForm(nextBrand);
-    onSaveBrandConfig(nextBrand);
-  };
-
-  const handleLogoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setLogoError("");
-    try {
-      const dataUrl = await resizeLogoFileToDataUrl(file, 160);
-      const nextBrand: BrandConfig = {
-        ...brandForm,
-        logoDataUrl: dataUrl,
-      };
-      setBrandForm(nextBrand);
-      onSaveBrandConfig(nextBrand);
-      setBrandSaved("لوگوی جدید با موفقیت بارگذاری و ذخیره شد.");
-      setTimeout(() => setBrandSaved(""), 4000);
-    } catch (err: any) {
-      setLogoError(err?.message || "خطا در پردازش تصویر لوگو");
-    } finally {
-      if (logoInputRef.current) logoInputRef.current.value = "";
-    }
-  };
-
-  const resetDefaultLogo = () => {
-    if (!canEdit) return;
-    const nextBrand: BrandConfig = {
-      ...brandForm,
-      logoDataUrl: "",
-    };
-    setBrandForm(nextBrand);
-    onSaveBrandConfig(nextBrand);
-    setBrandSaved("لوگوی پیش‌فرض بوته بازگردانی شد.");
-    setTimeout(() => setBrandSaved(""), 4000);
-  };
-
-  const addBranchLocation = () => {
-    const cleanKey = newLocKey.trim().toLowerCase().replace(/[^a-z0-9_]/g, "");
-    const cleanLabel = newLocLabel.trim();
-    if (!cleanKey || !cleanLabel) return;
-    const next: BrandConfig = {
-      ...brandForm,
-      locations: {
-        ...(brandForm.locations || DEFAULT_BRAND_CONFIG.locations),
-        [cleanKey]: cleanLabel,
-      },
-    };
-    setBrandForm(next);
-    setNewLocKey("");
-    setNewLocLabel("");
-  };
-
-  const removeBranchLocation = (k: string) => {
-    if (k === "branch1" || k === "central" || k === "warehouse") return;
-    const nextLocs = { ...(brandForm.locations || {}) };
-    delete nextLocs[k];
-    setBrandForm({ ...brandForm, locations: nextLocs });
-  };
-
-  const saveBrand = () => {
-    onSaveBrandConfig(brandForm);
-    setBrandSaved("تنظیمات برند، ظاهر و شعبه‌ها ذخیره شد.");
-    setTimeout(() => setBrandSaved(""), 4000);
-  };
-
-  const runPatternTest = async (k: string) => {
-    const to = testTo.replace(/[^0-9]/g, "");
-    if (to.length < 10) {
-      setTestOut((o) => ({
-        ...o,
-        [k]: { ok: false, hint: "شمارهٔ تست را وارد کنید." },
-      }));
-      return;
-    }
-    setTestOut((o) => ({ ...o, [k]: { busy: true } }));
-    try {
-      const r = await apiSmsTestPattern({ kind: k, to });
-      setTestOut((o) => ({
-        ...o,
-        [k]: { ok: true, bodyId: r.bodyId, values: r.values },
-      }));
-      onReloadLog();
-    } catch (e: any) {
-      setTestOut((o) => ({
-        ...o,
-        [k]: {
-          ok: false,
-          hint: e?.body?.hint || e?.message || "خطا",
-          code: e?.body?.error,
-        },
-      }));
-    }
-  };
-
-  const [form, setForm] = useState<any>(
-    settings || {
-      enabled: true,
-      autoOnShip: false,
-      autoOnReceive: false,
-      multiPartSms: true,
-      partCharLimit: 140,
-      templates: DEFAULT_SMS_TEMPLATES,
-      recipients: { branch1: [], central: [], warehouse: [] },
-      extraNumbers: [],
-      patterns: {},
-    }
-  );
-  const [saved, setSaved] = useState("");
-  const settingsSig = JSON.stringify(settings || null);
-  useEffect(() => {
-    if (settings) setForm(settings);
-  }, [settingsSig]);
-
-  const PAT_VARS = [
-    ["code", "کد سفارش"],
-    ["branch", "نام شعبه"],
-    ["items", "فهرست اقلام"],
-    ["count", "تعداد اقلام"],
-    ["status", "وضعیت سفارش"],
-    ["date", "تاریخ و ساعت"],
-  ];
-  const DEF_PAT: Record<string, string[]> = {
-    order_created: ["code", "branch", "items"],
-    order_shipped: ["code", "branch", "items"],
-    order_received: ["code", "branch"],
-  };
-  const normPat = (p: any, k: string) => {
-    const raw = p?.[k];
-    if (!raw) return { id: "", vars: DEF_PAT[k] };
-    if (typeof raw === "string") return { id: raw, vars: DEF_PAT[k] };
-    return {
-      id: raw.id || "",
-      vars: raw.vars && raw.vars.length ? raw.vars : DEF_PAT[k],
-    };
-  };
-  const pat = (k: string) => normPat(form.patterns, k);
-  const setPat = (k: string, patch: any) =>
-    setForm({
-      ...form,
-      patterns: { ...(form.patterns || {}), [k]: { ...pat(k), ...patch } },
-    });
-  const toText = (arr: string[]) => (arr || []).join(", ");
-  const fromText = (t: string) =>
-    String(t || "")
-      .split(/[,،\s]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-  const save = () => {
-    onSave(form);
-    setSaved("ذخیره شد و در صف ارسال به سرور قرار گرفت.");
-    setTimeout(() => setSaved(""), 4000);
-  };
-
   return (
-    <div className="space-y-3">
-      {/* باکس شخصی‌سازی برند، ظاهر، دارک‌مود و مدیریت شعبه‌ها (White-Label SaaS) */}
-      <div className="bg-white rounded-2xl border border-[#DCE6D3] p-4 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="font-semibold text-[#002D1E] flex items-center gap-2">
-            <Settings2 size={16} className="text-[#3F7D4C]" />
-            شخصی‌سازی برند، ظاهر و امکانات سامانه (مختص هر کسب‌وکار)
-          </div>
-          <Badge tone="green">تم فعلی: {currentTheme.label}</Badge>
-        </div>
-        <div className="text-[11px] text-[#445140] leading-5 bg-[#F7FBF4] border border-[#DCE6D3] rounded-xl p-2.5">
-          از این بخش می‌توانید بدون نیاز به تغییر کد، <b>لوگوی کسب‌وکار</b>، <b>رنگ‌بندی محیط</b>،{" "}
-          <b>حالت شب (Dark Mode)</b>، <b>فهرست شعبه‌ها</b> و <b>نمایش یا عدم نمایش امکانات جانبی</b> را متناسب با نیاز{" "}
-          <b>{brandForm.brandName || "بوته"}</b> یا هر مشتری دیگری تنظیم کنید.
-        </div>
-
-        {/* ۱. نام برند، شعار و آپلود لوگو */}
-        <div className="grid sm:grid-cols-2 gap-2.5">
-          <div>
-            <label className="text-xs text-[#445140]">نام برند کسب‌وکار</label>
-            <input
-              disabled={!canEdit}
-              value={brandForm.brandName || ""}
-              onChange={(e) => setBrandForm({ ...brandForm, brandName: e.target.value })}
-              placeholder="بوته"
-              className="mt-1 w-full border rounded-xl px-3 py-2 text-sm"
-            />
-          </div>
-          <div>
-            <label className="text-xs text-[#445140]">زیرعنوان / شعار سامانه</label>
-            <input
-              disabled={!canEdit}
-              value={brandForm.tagline || ""}
-              onChange={(e) => setBrandForm({ ...brandForm, tagline: e.target.value })}
-              placeholder="سامانه انبار و سفارش مرکزی"
-              className="mt-1 w-full border rounded-xl px-3 py-2 text-sm"
-            />
-          </div>
-        </div>
-
-        {/* باکس لوگو */}
-        <div className="bg-[#F7FBF4] border border-[#DCE6D3] rounded-2xl p-3 space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <img
-                src={brandForm.logoDataUrl || LOGO_URL}
-                alt="لوگوی کسب‌وکار"
-                className="w-14 h-14 object-contain bg-white border border-[#DCE6D3] rounded-xl p-1.5 shrink-0"
-              />
-              <div>
-                <div className="text-xs font-semibold text-[#002D1E]">
-                  لوگوی کسب‌وکار (سربرگ، صفحه ورود و حواله چاپی)
-                </div>
-                <div className="text-[11px] text-[#445140] mt-0.5">
-                  تصویر PNG/JPG/WebP از گوشی یا کامپیوتر انتخاب کنید (به‌صورت خودکار بهینه‌سازی و ذخیره می‌شود).
-                </div>
-              </div>
-            </div>
-            {canEdit && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                <input
-                  ref={logoInputRef}
-                  type="file"
-                  accept="image/*"
-                  onChange={handleLogoFileChange}
-                  className="hidden"
-                />
-                <button
-                  type="button"
-                  onClick={() => logoInputRef.current?.click()}
-                  className="bg-[#002D1E] text-white rounded-xl px-3 py-2 text-xs font-semibold flex items-center gap-1.5"
-                >
-                  <Upload size={13} /> آپلود تصویر لوگو
-                </button>
-                {brandForm.logoDataUrl ? (
-                  <button
-                    type="button"
-                    onClick={resetDefaultLogo}
-                    className="bg-white border border-[#DCE6D3] text-[#445140] rounded-xl px-2.5 py-2 text-xs"
-                  >
-                    بازگردانی لوگوی بوته
-                  </button>
-                ) : null}
-              </div>
-            )}
-          </div>
-          {canEdit && (
-            <div className="flex items-center gap-2">
-              <input
-                dir="ltr"
-                value={
-                  brandForm.logoDataUrl && !brandForm.logoDataUrl.startsWith("data:")
-                    ? brandForm.logoDataUrl
-                    : ""
-                }
-                onChange={(e) =>
-                  setBrandForm({ ...brandForm, logoDataUrl: e.target.value.trim() })
-                }
-                placeholder="یا لینک مستقیم تصویر لوگو (https://...) را وارد کنید"
-                className="flex-1 bg-white border border-[#DCE6D3] rounded-xl px-3 py-1.5 text-xs font-mono"
-              />
-            </div>
-          )}
-          {logoError && (
-            <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg p-2">
-              {logoError}
-            </div>
-          )}
-        </div>
-
-        {/* ۲. انتخاب تم رنگی و حالت شب (Dark Mode) */}
-        <div className="space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <label className="text-xs font-semibold text-[#002D1E] flex items-center gap-1.5">
-              <Palette size={14} className="text-[#3F7D4C]" />
-              رنگ‌بندی محیط و حالت شب (دارک مود)
-            </label>
-            <button
-              type="button"
-              onClick={() => onToggleDarkMode(!darkMode)}
-              className={`rounded-xl px-3 py-1.5 text-xs font-semibold border flex items-center gap-1.5 transition ${
-                darkMode
-                  ? "bg-amber-400 text-slate-950 border-amber-400"
-                  : "bg-[#002D1E] text-white border-[#002D1E]"
-              }`}
-            >
-              {darkMode ? <Sun size={13} /> : <Moon size={13} />}
-              {darkMode ? "حالت شب فعال است (تغییر به روز)" : "فعال کردن حالت شب (Dark Mode)"}
-            </button>
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-            {BRAND_THEMES.map((t) => {
-              const active = (brandForm.themeId || "boteh") === t.id;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  disabled={!canEdit}
-                  onClick={() => selectThemeLive(t.id)}
-                  className={`p-2.5 rounded-xl border text-right transition flex flex-col justify-between gap-2 ${
-                    active
-                      ? "border-2 border-[#002D1E] bg-[#F7FBF4] shadow-sm"
-                      : "border-[#DCE6D3] bg-white hover:bg-[#F7FBF4]/60"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="text-xs font-semibold text-[#002D1E]">{t.label}</span>
-                    {active && <Check size={13} className="text-[#3F7D4C] shrink-0" />}
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <span
-                      className="w-5 h-5 rounded-full border border-black/10"
-                      style={{ backgroundColor: t.primary }}
-                      title="رنگ اصلی"
-                    />
-                    <span
-                      className="w-5 h-5 rounded-full border border-black/10"
-                      style={{ backgroundColor: t.accent }}
-                      title="رنگ مکمل"
-                    />
-                    <span
-                      className="w-5 h-5 rounded-full border border-black/15"
-                      style={{ backgroundColor: t.bg }}
-                      title="رنگ پس‌زمینه"
-                    />
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-
-          {canEdit && (
-            <label className="flex items-center justify-between text-xs bg-[#F7FBF4] border border-[#DCE6D3] rounded-xl px-3 py-2 cursor-pointer">
-              <span>حالت شب (Dark Mode) به‌صورت پیش‌فرض برای دستگاه‌های جدید فعال باشد</span>
-              <input
-                type="checkbox"
-                checked={!!brandForm.defaultDarkMode}
-                onChange={(e) => {
-                  const next = { ...brandForm, defaultDarkMode: e.target.checked };
-                  setBrandForm(next);
-                  onSaveBrandConfig(next);
-                }}
-                className="w-4 h-4"
-              />
-            </label>
-          )}
-        </div>
-
-        {/* ۳. مدیریت نمایش امکانات (خلوت‌سازی محیط کاربری) */}
-        <div className="bg-[#F7FBF4] border border-[#DCE6D3] rounded-2xl p-3.5 space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <div className="text-xs font-semibold text-[#002D1E] flex items-center gap-1.5">
-                <Eye size={14} className="text-[#3F7D4C]" />
-                مدیریت نمایش امکانات (خلوت‌سازی صفحه برای کارکنان)
-              </div>
-              <div className="text-[11px] text-[#445140] mt-0.5">
-                هر قابلیتی که در حال حاضر نیاز ندارید را می‌توانید تیکش را بردارید تا محیط برنامه ساده‌تر و خلوت‌تر شود.
-              </div>
-            </div>
-            {canEdit && (
-              <div className="flex gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => applyFeaturesPreset("all")}
-                  className="bg-white border border-[#DCE6D3] text-[#002D1E] rounded-lg px-2.5 py-1 text-[11px] font-medium"
-                >
-                  حالت کامل (همهٔ امکانات)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => applyFeaturesPreset("simple")}
-                  className="bg-white border border-[#DCE6D3] text-[#445140] rounded-lg px-2.5 py-1 text-[11px] font-medium"
-                >
-                  حالت ساده و خلوت
-                </button>
-              </div>
-            )}
-          </div>
-
-          <div className="grid sm:grid-cols-2 gap-2 pt-1">
-            {(
-              [
-                [
-                  "showPinnedAndFastCount",
-                  "ستاره‌دار کردن اقلام پرکاربرد (⭐) و شمارش سریع ±۵",
-                  "سنجاق اقلام پرتکرار به بالای لیست و دکمه‌های +۵ / -۵",
-                ],
-                [
-                  "showVoiceSearch",
-                  "جستجوی صوتی فارسی (میکروفون 🎙️)",
-                  "امکان گفتن نام کالا با صدا در نوار جستجوی انبار و سفارش",
-                ],
-                [
-                  "showQrScanner",
-                  "اسکنر بارکد/QR، کد قفسه و چاپ لیبل قفسه‌ها",
-                  "دکمه اسکن دوربین و نمایش کد قفسه (BT-XXXX) روی کالاها",
-                ],
-                [
-                  "showShiftNote",
-                  "تابلوی یادداشت تحویل شیفت",
-                  "نوار پیام و یادآوری بین شیفت صبح و عصر در بالای انبار",
-                ],
-                [
-                  "showStocktake",
-                  "دکمه و مودال انبارگردانی دوره‌ای",
-                  "شمارش فیزیکی یکجای انبار و ثبت خودکار مغایرت‌ها",
-                ],
-                [
-                  "showWasteAndKardex",
-                  "دکمه‌های «ضایعات» و «کارتکس گردش کالا» روی هر قلم",
-                  "ثبت خرابی/دورریز و مشاهده تاریخچه ورود و خروج هر کالا",
-                ],
-                [
-                  "showSmartOrderTools",
-                  "پیشنهاد هوشمند سفارش، قالب‌های آماده و تکرار سفارش",
-                  "ابزارهای سفارش‌گذاری سریع در تب سفارش‌های مرکزی",
-                ],
-                [
-                  "showReportsTab",
-                  "تب «گزارش‌ها و ضایعات» در منوی بالا",
-                  "نمایش داشبورد ارزش ریالی، خروجی اکسل و نمودارهای مدیریتی",
-                ],
-                [
-                  "showHrDepartment",
-                  "دپارتمان «منابع انسانی و ارزیابی عملکرد (HR & KPI)»",
-                  "جدول برنامه شیفت هفتگی، چک‌لیست شب، پرونده پرسنل، تشویق/تذکر و فرهنگ سازمانی",
-                ],
-              ] as Array<[keyof BrandFeatures, string, string]>
-            ).map(([fKey, title, desc]) => (
-              <label
-                key={fKey}
-                className={`flex items-start gap-2.5 p-2.5 rounded-xl border bg-white cursor-pointer transition ${
-                  currentFeatures[fKey]
-                    ? "border-[#DCE6D3]"
-                    : "border-gray-200 opacity-70"
-                }`}
-              >
-                <input
-                  type="checkbox"
-                  disabled={!canEdit}
-                  checked={!!currentFeatures[fKey]}
-                  onChange={() => toggleFeature(fKey)}
-                  className="w-4 h-4 mt-0.5 shrink-0"
-                />
-                <div className="min-w-0">
-                  <div className="text-xs font-semibold text-[#002D1E] leading-5">
-                    {title}
-                  </div>
-                  <div className="text-[10px] text-gray-500 leading-4 mt-0.5">{desc}</div>
-                </div>
-              </label>
-            ))}
-          </div>
-        </div>
-
-        {/* ۴. مدیریت شعبه‌ها */}
-        <div>
-          <label className="text-xs font-semibold text-[#002D1E]">
-            فهرست شعبه‌ها و واحدهای فعال
-          </label>
-          <div className="mt-1.5 space-y-1.5">
-            {Object.entries(brandForm.locations || DEFAULT_BRAND_CONFIG.locations).map(
-              ([locKey, locLabel]) => {
-                const isCore =
-                  locKey === "branch1" || locKey === "central" || locKey === "warehouse";
-                return (
-                  <div
-                    key={locKey}
-                    className="flex items-center justify-between gap-2 bg-[#F7FBF4] border border-[#DCE6D3] rounded-xl px-3 py-2 text-xs"
-                  >
-                    <div className="flex items-center gap-2 flex-1">
-                      <span className="font-mono text-[11px] bg-white border border-[#DCE6D3] px-2 py-0.5 rounded text-gray-600">
-                        {locKey}
-                      </span>
-                      <input
-                        disabled={!canEdit}
-                        value={locLabel}
-                        onChange={(e) =>
-                          setBrandForm({
-                            ...brandForm,
-                            locations: {
-                              ...brandForm.locations,
-                              [locKey]: e.target.value,
-                            },
-                          })
-                        }
-                        className="flex-1 bg-white border border-[#DCE6D3] rounded-lg px-2.5 py-1 text-xs font-semibold text-[#002D1E]"
-                      />
-                    </div>
-                    {!isCore && canEdit && (
-                      <button
-                        onClick={() => removeBranchLocation(locKey)}
-                        className="text-red-600 hover:bg-red-50 p-1 rounded"
-                        title="حذف شعبه"
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    )}
-                  </div>
-                );
-              }
-            )}
-          </div>
-
-          {canEdit && (
-            <div className="mt-2 flex flex-wrap items-center gap-1.5">
-              <input
-                dir="ltr"
-                value={newLocKey}
-                onChange={(e) => setNewLocKey(e.target.value)}
-                placeholder="کد انگلیسی (مثلاً branch2)"
-                className="w-40 border rounded-xl px-2.5 py-2 text-xs font-mono"
-              />
-              <input
-                value={newLocLabel}
-                onChange={(e) => setNewLocLabel(e.target.value)}
-                placeholder="نام فارسی (مثلاً شعبه ۲ - نیاوران)"
-                className="flex-1 min-w-[160px] border rounded-xl px-2.5 py-2 text-xs"
-              />
-              <button
-                onClick={addBranchLocation}
-                className="bg-[#3F7D4C] text-white rounded-xl px-3 py-2 text-xs font-semibold"
-              >
-                + افزودن شعبه
-              </button>
-            </div>
-          )}
-        </div>
-
-        {canEdit && (
-          <button
-            onClick={saveBrand}
-            className="w-full bg-[#002D1E] text-white rounded-xl py-2.5 text-xs font-semibold"
-          >
-            ذخیرهٔ تنظیمات برند، ظاهر و شعبه‌ها
-          </button>
-        )}
-        {brandSaved && (
-          <div className="text-xs text-green-700 bg-green-50 border border-green-200 rounded-lg p-2">
-            {brandSaved}
-          </div>
-        )}
-      </div>
-
-      <div className="bg-white rounded-2xl border border-[#DCE6E3] p-4">
-        <div className="font-semibold text-[#002D1E] flex items-center gap-2">
-          <Send size={15} /> وضعیت سرویس پیامک
-        </div>
-        <div className="mt-2 text-xs space-y-1">
-          <div className="flex justify-between">
-            <span>ارائه‌دهنده</span>
-            <span className="font-mono">{status?.provider || "—"}</span>
-          </div>
-          <div className="flex justify-between">
-            <span>تنظیم‌شده روی سرور</span>
-            <span>
-              {status?.configured ? (
-                <Badge tone="green">بله</Badge>
-              ) : (
-                <Badge tone="red">خیر</Badge>
-              )}
-            </span>
-          </div>
-          <div className="flex justify-between">
-            <span>حالت تمرینی</span>
-            <span>
-              {status?.dryRun ? (
-                <Badge tone="orange">روشن</Badge>
-              ) : (
-                <Badge tone="green">خاموش</Badge>
-              )}
-            </span>
-          </div>
-          <div className="flex justify-between">
-            <span>متد پترن ملی‌پیامک (خط خدماتی ۹۹۸۲)</span>
-            <span className="font-mono">{status?.patternMethod || "rest"} (BaseServiceNumber)</span>
-          </div>
-          <div className="flex justify-between">
-            <span>خط پیام آزاد</span>
-            <span className="font-mono">{status?.sender || "—"}</span>
-          </div>
-        </div>
-        <button
-          onClick={onTest}
-          className="mt-3 w-full bg-[#002D1E] text-white rounded-xl py-2.5 text-xs font-semibold"
-        >
-          {canEdit ? "ارسال آزمایشی / پیام آزاد" : "ارسال پیامک"}
-        </button>
-      </div>
-
-      <div className="bg-white rounded-2xl border border-[#DCE6D3] p-4 space-y-3">
-        <div className="font-semibold text-[#002D1E]">تنظیمات ارسال</div>
-        {!canEdit && (
-          <div className="text-[11px] bg-[#EAF6F3] border border-[#DCE6D3] rounded-lg p-2 leading-5">
-            فقط مدیرعامل می‌تواند این تنظیمات را تغییر دهد؛ شما فقط می‌بینید.
-          </div>
-        )}
-        <label className="flex items-center justify-between text-xs">
-          <span>پیامک فعال باشد</span>
-          <input
-            type="checkbox"
-            disabled={!canEdit}
-            checked={!!form.enabled}
-            onChange={(e) => setForm({ ...form, enabled: e.target.checked })}
-            className="w-4 h-4"
-          />
-        </label>
-        <label className="flex items-center justify-between text-xs">
-          <span>ارسال خودکار وقتی سفارش «ارسال شد»</span>
-          <input
-            type="checkbox"
-            disabled={!canEdit}
-            checked={!!form.autoOnShip}
-            onChange={(e) => setForm({ ...form, autoOnShip: e.target.checked })}
-            className="w-4 h-4"
-          />
-        </label>
-        <label className="flex items-center justify-between text-xs">
-          <span>ارسال خودکار وقتی شعبه «دریافت» را تأیید کرد</span>
-          <input
-            type="checkbox"
-            disabled={!canEdit}
-            checked={!!form.autoOnReceive}
-            onChange={(e) => setForm({ ...form, autoOnReceive: e.target.checked })}
-            className="w-4 h-4"
-          />
-        </label>
-
-        {/* تنظیمات ارسال دومرحله‌ای پیامک‌های طولانی */}
-        <div className="bg-[#F7FBF4] border border-[#DCE6D3] rounded-xl p-3 space-y-2">
-          <label className="flex items-center justify-between text-xs">
-            <span className="font-semibold text-[#002D1E]">
-              ارسال دو/چندمرحله‌ای خودکار برای سفارش‌های پرقلم
-            </span>
-            <input
-              type="checkbox"
-              disabled={!canEdit}
-              checked={form.multiPartSms !== false}
-              onChange={(e) => setForm({ ...form, multiPartSms: e.target.checked })}
-              className="w-4 h-4"
-            />
-          </label>
-          <div className="flex items-center justify-between gap-2 text-xs">
-            <span className="text-[#445140]">
-              حداکثر کاراکتر اقلام در هر مرحله پیامک (پیشنهادی: ۱۴۰ کاراکتر):
-            </span>
-            <input
-              type="number"
-              min={70}
-              max={260}
-              disabled={!canEdit}
-              value={form.partCharLimit || 140}
-              onChange={(e) =>
-                setForm({ ...form, partCharLimit: Number(e.target.value) || 140 })
-              }
-              className="w-20 border rounded-lg px-2 py-1 text-center font-mono bg-white"
-            />
-          </div>
-          <div className="text-[10px] text-gray-500 leading-5">
-            در پیامک فارسی (یونیکد)، هر ۱ پیامک استاندارد ۷۰ کاراکتر و ۲ پیامک چسبیده ۱۴۰ تا ۱۶۰ کاراکتر ظرفیت برای متغیر اقلام دارد. با فعال بودن این گزینه، سفارش‌های طولانی به‌جای بریده شدن با «...»، در پیامک اول (بخش ۱/۲) و پیامک دوم (بخش ۲/۲) به‌طور کامل ارسال می‌شوند.
-          </div>
-        </div>
-
-        {Object.entries(brandForm.locations || LOCATIONS).map(([locKey, locLabel]) => (
-          <div key={locKey}>
-            <label className="text-xs text-[#445140]">
-              گیرندگان ذخیره‌شده — {locLabel}
-            </label>
-            <input
-              dir="ltr"
-              disabled={!canEdit}
-              value={toText(form.recipients?.[locKey])}
-              onChange={(e) =>
-                setForm({
-                  ...form,
-                  recipients: {
-                    ...form.recipients,
-                    [locKey]: fromText(e.target.value),
-                  },
-                })
-              }
-              placeholder="0912…, 0913…"
-              className="mt-1 w-full border rounded-xl px-3 py-2.5 text-sm font-mono"
-            />
-          </div>
-        ))}
-        <div>
-          <label className="text-xs text-[#445140]">
-            شماره‌های عمومی (همه می‌توانند انتخاب کنند)
-          </label>
-          <input
-            dir="ltr"
-            disabled={!canEdit}
-            value={toText(form.extraNumbers)}
-            onChange={(e) => setForm({ ...form, extraNumbers: fromText(e.target.value) })}
-            placeholder="0912…"
-            className="mt-1 w-full border rounded-xl px-3 py-2.5 text-sm font-mono"
-          />
-        </div>
-        {["order_created", "order_shipped", "order_received"].map((k) => (
-          <div key={k} className="pt-2 border-t border-[#EAF6F3]">
-            <label className="text-xs font-semibold text-[#002D1E]">
-              {k === "order_created"
-                ? "قالب ثبت درخواست (پترن ۵۷۳۲۸۹)"
-                : k === "order_shipped"
-                ? "قالب ارسال سفارش (پترن ۵۷۳۲۹۱)"
-                : "قالب تأیید دریافت"}
-            </label>
-            <textarea
-              dir="rtl"
-              disabled={!canEdit}
-              rows={2}
-              value={form.templates?.[k] || ""}
-              onChange={(e) =>
-                setForm({
-                  ...form,
-                  templates: { ...form.templates, [k]: e.target.value },
-                })
-              }
-              className="mt-1 w-full border rounded-xl px-3 py-2.5 text-xs leading-6"
-            />
-            <div className="mt-1 flex items-center gap-2">
-              <label className="text-[11px] text-[#445140] shrink-0">
-                کد پترن (BodyId)
-              </label>
-              <input
-                dir="ltr"
-                inputMode="numeric"
-                disabled={!canEdit}
-                value={pat(k).id}
-                onChange={(e) =>
-                  setPat(k, { id: e.target.value.replace(/[^0-9]/g, "") })
-                }
-                placeholder="اختیاری"
-                className="w-28 border rounded-lg px-2 py-1.5 text-xs font-mono"
-              />
-              <span className="text-[10px] text-gray-500">خالی = ارسال با متن آزاد</span>
-            </div>
-            <div className="mt-1 flex flex-wrap items-center gap-1">
-              <span className="text-[10px] text-gray-500 shrink-0">ترتیب متغیرها:</span>
-              {pat(k).vars.map((v: string, i: number) => (
-                <span
-                  key={i}
-                  className="inline-flex items-center bg-white border border-[#DCE6D3] rounded-lg px-1 py-0.5"
-                >
-                  <span className="text-[10px] font-mono text-gray-400">{`{${i}}`}</span>
-                  <select
-                    disabled={!canEdit}
-                    value={v}
-                    onChange={(e) => {
-                      const vars = [...pat(k).vars];
-                      vars[i] = e.target.value;
-                      setPat(k, { vars });
-                    }}
-                    className="text-[10px] bg-transparent border-0 p-0"
-                  >
-                    {PAT_VARS.map(([key, label]) => (
-                      <option key={key} value={key}>
-                        {label}
-                      </option>
-                    ))}
-                  </select>
-                  {canEdit && pat(k).vars.length > 1 && (
-                    <button
-                      onClick={() =>
-                        setPat(k, {
-                          vars: pat(k).vars.filter((_: any, j: number) => j !== i),
-                        })
-                      }
-                      className="text-gray-400 px-1"
-                    >
-                      ×
-                    </button>
-                  )}
-                </span>
-              ))}
-              {canEdit && pat(k).vars.length < 5 && (
-                <button
-                  onClick={() => setPat(k, { vars: [...pat(k).vars, "count"] })}
-                  className="text-[10px] border border-dashed border-[#DCE6D3] rounded-lg px-1.5 py-0.5"
-                >
-                  ＋ متغیر
-                </button>
-              )}
-            </div>
-            {pat(k).id ? (
-              <div className="mt-1.5 flex items-center gap-1.5 flex-wrap">
-                <input
-                  value={testTo}
-                  onChange={(e) => setTestTo(e.target.value.replace(/[^0-9]/g, ""))}
-                  placeholder="شمارهٔ تست"
-                  className="w-32 text-[11px] border border-[#DCE6D3] rounded-lg px-2 py-1 bg-white font-mono"
-                />
-                <button
-                  onClick={() => runPatternTest(k)}
-                  className="text-[10px] bg-[#002D1E] text-white rounded-lg px-2.5 py-1"
-                >
-                  تست پترن
-                </button>
-                {testOut[k] && (
-                  <span
-                    className={
-                      "text-[10px] " +
-                      (testOut[k].busy
-                        ? "text-gray-500"
-                        : testOut[k].ok
-                        ? "text-green-700"
-                        : "text-red-700")
-                    }
-                  >
-                    {testOut[k].busy
-                      ? "در حال ارسال…"
-                      : testOut[k].ok
-                      ? `✓ ثبت شد (مقادیر: ${(testOut[k].values || []).join(" ; ")})`
-                      : "✗ " +
-                        (testOut[k].hint || "خطا") +
-                        (testOut[k].code ? ` (${testOut[k].code})` : "")}
-                  </span>
-                )}
-              </div>
-            ) : null}
-          </div>
-        ))}
-        {canEdit && (
-          <button
-            onClick={save}
-            className="w-full bg-[#002D1E] text-white rounded-xl py-3 text-sm font-semibold"
-          >
-            ذخیرهٔ تنظیمات
-          </button>
-        )}
-        {saved && (
-          <div className="text-xs text-green-700 bg-green-50 border border-green-200 rounded-lg p-2">
-            {saved}
-          </div>
-        )}
-      </div>
-
-      <div className="bg-white rounded-2xl border border-[#DCE6D3] p-4">
-        <div className="flex items-center justify-between">
-          <div className="font-semibold text-[#002D1E]">آخرین پیامک‌ها</div>
-          <button onClick={onReloadLog} className="text-[11px] underline">
-            به‌روزرسانی
-          </button>
-        </div>
-        <div className="mt-2 space-y-1 max-h-72 overflow-auto">
-          {(log || []).map((e) => (
-            <div
-              key={e.id}
-              className={`text-[11px] border rounded-lg p-2 ${
-                e.ok ? "bg-green-50 border-green-200" : "bg-red-50 border-red-200"
-              }`}
-            >
-              <div className="flex justify-between">
-                <span>
-                  {e.atLabel} · {e.by}
-                </span>
-                <span>
-                  {e.pattern ? `پترن ${e.pattern} (خط خدماتی) · ` : "خط ۵۰۰۰ · "}
-                  {e.totalParts > 1 ? `مرحله ${e.partIndex}/${e.totalParts} · ` : ""}
-                  {e.ok ? (e.dryRun ? "تمرینی" : "ارسال شد") : "خطا"}
-                </span>
-              </div>
-              <div className="text-gray-600 mt-0.5">{e.message}</div>
-              {e.patternValues && (
-                <div className="text-[10px] text-[#002D1E] font-mono mt-0.5">
-                  متغیرهای پترن: {e.patternValues.join(" ; ")}
-                </div>
-              )}
-              <div className="font-mono text-gray-500">
-                {e.to.join(", ")}
-                {e.orderCode ? ` · سفارش ${e.orderCode}` : ""}
-              </div>
-              {e.error && <div className="text-red-700 leading-5">{e.error}</div>}
-              {!e.ok && onRetry && (
-                <button
-                  onClick={() => onRetry(e)}
-                  className="mt-1.5 inline-flex items-center gap-1 bg-white border border-red-300 text-red-700 rounded-lg px-2 py-1 text-[10px] font-semibold"
-                >
-                  <RefreshCw size={11} /> تلاش مجدد با پترن خدماتی
-                </button>
-              )}
-            </div>
-          ))}
-        </div>
-        {!(log || []).length && (
-          <div className="text-center text-sm text-gray-500 py-6">
-            پیامکی ثبت نشده است.
-          </div>
-        )}
-      </div>
-    </div>
+    <SettingsBrandPanel
+      settings={settings}
+      status={status}
+      identity={identity}
+      log={log}
+      brandConfig={brandConfig}
+      darkMode={darkMode}
+      defaultLogoUrl={LOGO_URL}
+      defaultSmsTemplates={DEFAULT_SMS_TEMPLATES}
+      resizeLogoFile={resizeLogoFileToDataUrl}
+      testSmsPattern={apiSmsTestPattern}
+      onToggleDarkMode={onToggleDarkMode}
+      onSaveSms={onSave}
+      onSaveBrandConfig={onSaveBrandConfig}
+      onReloadLog={onReloadLog}
+      onTestSms={onTest}
+      onRetrySms={onRetry}
+    />
   );
 }
 
@@ -6335,7 +5902,15 @@ function ReportsPanel({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="font-semibold text-sm text-[#002D1E] flex items-center gap-2">
             <BarChart3 size={17} className="text-[#3F7D4C]" />
-            داشبورد مدیریتی و گزارش‌های جامع ({LOCATIONS[activeLocation] || activeLocation})
+            <span>گزارش‌های مدیریتی ({LOCATIONS[activeLocation] || activeLocation})</span>
+            <SectionHelpPopover
+              title="راهنمای گزارش‌ها و خروجی اکسل"
+              size="sm"
+              tips={[
+                "ارزش ریالی کل بر اساس قیمت واحد ثبت‌شده در ویرایش هر کالا محاسبه می‌شود.",
+                "خروجی‌های CSV با فرمت UTF-8 فارسی آماده شده‌اند و مستقیم در Excel باز می‌شوند.",
+              ]}
+            />
           </div>
           <div className="flex flex-wrap gap-1.5">
             <button
@@ -6485,7 +6060,7 @@ function ReportsPanel({
                       return (
                         <div key={idx} className="flex justify-between text-[11px]">
                           <span>{i.name}</span>
-                          <span className="font-mono text-orange-800">
+                          <span className="tabular-nums text-orange-800">
                             درخواست: {req} | ارسال: {shp} | دریافت: {rec} {i.unit}
                           </span>
                         </div>
@@ -6507,12 +6082,21 @@ function ReportsPanel({
 
       {subTab === "waste" && (
         <div className="bg-white rounded-2xl border border-[#DCE6D3] p-4 space-y-2.5">
-          <div className="font-semibold text-xs text-[#002D1E]">
-            دفتر ثبت ضایعات و دورریز کالاها
+          <div className="flex items-center justify-between gap-2">
+            <div className="font-semibold text-xs text-[#002D1E]">
+              دفتر ثبت ضایعات و دورریز کالاها
+            </div>
+            <SectionHelpPopover
+              title="ثبت ضایعات"
+              size="sm"
+              tips={[
+                "برای ثبت ضایعات جدید، در تب «انبار» روی دکمهٔ «ضایعات» کنار هر کالا کلیک کنید.",
+              ]}
+            />
           </div>
           {!wasteLog.length ? (
             <div className="text-center text-xs text-gray-500 py-6">
-              هیچ مورد ضایعاتی ثبت نشده است. (از دکمهٔ «ضایعات» روی هر ردیف کالا در تب انبار می‌توانید ضایعات ثبت کنید)
+              هیچ مورد ضایعاتی ثبت نشده است.
             </div>
           ) : (
             <div className="space-y-1.5">
@@ -6645,29 +6229,38 @@ function LiaraExportPanel() {
           <div className="bg-white/10 border border-white/20 rounded-xl p-3.5 flex flex-col justify-between gap-3">
             <div>
               <div className="font-bold text-xs text-[#86EFAC] mb-1">
-                ۱. فایل ZIP بک‌اند (Node.js — نسخه v13.7 + package-lock.json)
+                ۱. فایل ZIP بک‌اند (Node.js — نسخه v13.10 + عیب‌یابی و بازیابی هوشمند دیتابیس)
               </div>
               <div className="text-[11px] text-[#EAF6F3]/90 leading-5">
-                شامل <span className="font-mono">package.json</span>،{" "}
-                <span className="font-mono">package-lock.json</span> (الزامی برای پلتفرم Node.js لیارا) و{" "}
-                <span className="font-mono">server.js</span> در ریشهٔ فایل ZIP (برای پروژهٔ{" "}
-                <span className="font-mono">api.boutehapp.ir</span>).
+                شامل فقط <span className="font-mono">package.json</span>،{" "}
+                <span className="font-mono">package-lock.json</span> (نسخهٔ سراسری v2 سازگار با تمام نسخه‌های Node لیارا) و{" "}
+                <span className="font-mono">server.js</span> با انتخاب خودکار دیتابیس دارای موجودی و ابزار بازیابی موجودی انبار.
               </div>
             </div>
-            <a
-              href="/api/liara/zip/boteh-backend.zip"
-              download="boteh-backend.zip"
-              className="w-full inline-flex items-center justify-center gap-2 bg-[#3F7D4C] hover:bg-[#356B40] text-white font-semibold rounded-xl py-2.5 px-3 text-xs transition"
-            >
-              <Download size={15} />
-              دانلود ZIP بک‌اند (boteh-backend.zip)
-            </a>
+            <div className="flex flex-col gap-1.5">
+              <a
+                href="/api/liara/zip/boteh-backend.zip?v=13.10"
+                download="boteh-backend.zip"
+                className="w-full inline-flex items-center justify-center gap-2 bg-[#3F7D4C] hover:bg-[#356B40] text-white font-semibold rounded-xl py-2.5 px-3 text-xs transition"
+              >
+                <Download size={15} />
+                دانلود ZIP بک‌اند (boteh-backend.zip)
+              </a>
+              <a
+                href="/api/liara/zip/boteh-backend-nolock.zip?v=13.10"
+                download="boteh-backend-nolock.zip"
+                className="w-full inline-flex items-center justify-center gap-1.5 bg-white/10 hover:bg-white/20 text-[#DCE6D3] border border-white/20 font-medium rounded-xl py-1.5 px-3 text-[11px] transition"
+              >
+                <Download size={13} />
+                نسخهٔ جایگزین بدون lockfile (در صورت خطای npm ci)
+              </a>
+            </div>
           </div>
 
           <div className="bg-white/10 border border-white/20 rounded-xl p-3.5 flex flex-col justify-between gap-3">
             <div>
               <div className="font-bold text-xs text-[#86EFAC] mb-1">
-                ۲. فایل ZIP فرانت‌اند (Static — نسخه v12.14 بدون CDN)
+                ۲. فایل ZIP فرانت‌اند (Static — نسخه v12.20 بدون CDN)
               </div>
               <div className="text-[11px] text-[#EAF6F3]/90 leading-5">
                 شامل <span className="font-mono">index.html</span> (کامپایل‌شده و مستقل از CDN)،{" "}
@@ -6676,7 +6269,7 @@ function LiaraExportPanel() {
               </div>
             </div>
             <a
-              href="/api/liara/zip/boteh-frontend.zip"
+              href="/api/liara/zip/boteh-frontend.zip?v=12.20"
               download="boteh-frontend.zip"
               className="w-full inline-flex items-center justify-center gap-2 bg-white text-[#002D1E] hover:bg-[#EAF6F3] font-semibold rounded-xl py-2.5 px-3 text-xs transition"
             >
@@ -6714,8 +6307,8 @@ function LiaraExportPanel() {
 
         <div className="flex gap-1.5 flex-wrap">
           {[
-            ["server.js", "بک‌اند: server.js (v13.7)"],
-            ["index.html", "فرانت بیلدشده (بدون CDN): index.html (v12.14)"],
+            ["server.js", "بک‌اند: server.js (v13.10)"],
+            ["index.html", "فرانت بیلدشده (بدون CDN): index.html (v12.20)"],
             ["index.source.html", "سورس فرانت: src/index.source.html"],
             ["sw.js", "سرویس‌ورکر: sw.js"],
             ["package.json", "بک‌اند: package.json"],
@@ -6752,10 +6345,18 @@ function LiaraExportPanel() {
 export default function App() {
   const [identity, setIdentity] = useState<any>(null);
   const [checking, setChecking] = useState(true);
-  const [department, setDepartment] = useState<"portal" | "inventory" | "hr">("portal");
+  const [department, setDepartment] = useState<"portal" | "inventory" | "hr" | "finance">("portal");
   const [tab, setTab] = useState("inventory");
+  const [hrInitialTab, setHrInitialTab] = useState<
+    "schedule" | "checklist" | "dossiers" | "kpi" | "payroll" | "culture" | undefined
+  >(undefined);
+  const [financeInitialTab, setFinanceInitialTab] = useState<FinanceTabId | undefined>(undefined);
+  const [livePayrollTotal, setLivePayrollTotal] = useState<number | null>(null);
   const [inventory, setInventory] = useState<any[]>([]);
-  const [hrData, setHrData] = useState<HrStateData>(DEFAULT_HR_STATE);
+  const [hrData, setHrData] = useState<HrStateData>(() => resolveHrState(cacheGet("hr:data")));
+  const [financeData, setFinanceData] = useState<FinanceStateData>(() =>
+    resolveFinanceState(cacheGet("finance:data"))
+  );
   const [catalogMeta, setCatalogMeta] = useState<{ categories: string[]; units: string[] }>({
     categories: DEFAULT_CATEGORY_ORDER,
     units: DEFAULT_UNITS,
@@ -6930,6 +6531,31 @@ export default function App() {
       const cachedHr = cacheGet("hr:data");
       if (cachedHr) setHrData(resolveHrState(cachedHr));
     }
+    if (getFinancePermissions(identity?.role, identity?.financeAccess).canAccessFinance) {
+      try {
+        const pendFin = syncStore.pendingStorageValue(KEY_FINANCE_DATA);
+        if (pendFin) {
+          const parsed = resolveFinanceState(JSON.parse(pendFin));
+          cacheSet(`finance:data:${identity.role}:${identity.location}`, parsed);
+          setFinanceData(parsed);
+        } else {
+          const r = await apiStorageGet(KEY_FINANCE_DATA);
+          if (r?.value) {
+            const parsed = resolveFinanceState(JSON.parse(r.value));
+            cacheSet(`finance:data:${identity.role}:${identity.location}`, parsed);
+            setFinanceData(parsed);
+          } else {
+            const cachedFin = cacheGet(`finance:data:${identity.role}:${identity.location}`);
+            if (cachedFin) setFinanceData(resolveFinanceState(cachedFin));
+          }
+        }
+      } catch {
+        const cachedFin = cacheGet(`finance:data:${identity.role}:${identity.location}`);
+        if (cachedFin) setFinanceData(resolveFinanceState(cachedFin));
+      }
+    } else {
+      setFinanceData(resolveFinanceState(null));
+    }
     try {
       const pendKey = syncStore.pendingStorageValue(KEY_INVENTORY(activeLocation));
       if (pendKey) {
@@ -6937,7 +6563,13 @@ export default function App() {
       } else {
         const r = await apiStorageGet(KEY_INVENTORY(activeLocation));
         let inv = r?.value ? JSON.parse(r.value) : [];
-        if (!inv.length && !syncStore.pendingHasKey(KEY_INVENTORY(activeLocation))) {
+        if (
+          r === null &&
+          !failed &&
+          !inv.length &&
+          (isCEO || isBranchManager) &&
+          !syncStore.pendingHasKey(KEY_INVENTORY(activeLocation))
+        ) {
           inv = buildCatalog();
           syncStore.add({
             kind: "storage.set",
@@ -6956,7 +6588,7 @@ export default function App() {
       if (e.message !== "not_found") {
         const c = cacheGet("inv:" + activeLocation);
         if (c) setInventory(c);
-        if (e.status === 0) failed = true;
+        if (e.status === 0 || e.status >= 500) failed = true;
       }
     }
     try {
@@ -7107,6 +6739,26 @@ export default function App() {
     [activeLocation]
   );
 
+  const clearLocalInventoryCache = useCallback(async () => {
+    const ops = syncStore.get().ops || [];
+    ops
+      .filter(
+        (o: any) =>
+          o.kind === "inv.quantities" ||
+          (o.kind === "storage.set" && String(o.payload?.key || "").startsWith("boteh-inventory-items"))
+      )
+      .forEach((o: any) => syncStore.dropOp(o.opId));
+    try {
+      Object.keys(localStorage)
+        .filter((k) => k.startsWith(CACHE_PREFIX + "inv:"))
+        .forEach((k) => localStorage.removeItem(k));
+    } catch {
+      // ignore
+    }
+    setQtyDrafts({});
+    await load();
+  }, [load]);
+
   const queueFull = async (next: any[], label?: string) => {
     syncStore.add({
       kind: "storage.set",
@@ -7145,6 +6797,83 @@ export default function App() {
       label: label || "به‌روزرسانی منابع انسانی و KPI",
     });
   };
+
+  const saveFinanceData = (nextFin: FinanceStateData, label?: string) => {
+    setFinanceData(nextFin);
+    if (identity) {
+      cacheSet(`finance:data:${identity.role}:${identity.location}`, nextFin);
+    }
+    syncStore.add({
+      kind: "storage.set",
+      payload: { key: KEY_FINANCE_DATA, value: JSON.stringify(nextFin) },
+      label: label || "به‌روزرسانی اطلاعات مالی و صندوق",
+    });
+  };
+
+  const syncInvoiceToInventory = async (
+    targetLocation: string,
+    linkedItems: InvoiceLinkedItem[],
+    invoiceLabel: string
+  ) => {
+    if (!linkedItems.length) return;
+    const loc = targetLocation === "all" ? "central" : targetLocation;
+    const key = KEY_INVENTORY(loc);
+    try {
+      let baseItems: any[] = [];
+      if (loc === activeLocation && liveInventory.length) {
+        baseItems = liveInventory;
+      } else {
+        const pend = syncStore.pendingStorageValue(key);
+        if (pend) {
+          baseItems = JSON.parse(pend);
+        } else {
+          const r = await apiStorageGet(key);
+          baseItems = r?.value ? JSON.parse(r.value) : [];
+        }
+      }
+      if (!Array.isArray(baseItems) || !baseItems.length) return;
+      const byId = new Map(linkedItems.map((li) => [String(li.itemId), li]));
+      let touched = 0;
+      const updated = baseItems.map((it) => {
+        const match = byId.get(String(it.id));
+        if (!match) return it;
+        touched += 1;
+        return {
+          ...it,
+          quantity: Math.max(0, (Number(it.quantity) || 0) + (Number(match.quantity) || 0)),
+          ...(Number(match.unitPrice) > 0 ? { unitPrice: Number(match.unitPrice) } : {}),
+        };
+      });
+      if (!touched) return;
+      if (loc === activeLocation) {
+        setInventory(updated);
+      }
+      syncStore.add({
+        kind: "storage.set",
+        payload: { key, value: JSON.stringify(updated) },
+        label: `افزایش موجودی انبار از ${invoiceLabel} (${touched} قلم)`,
+      });
+      recordAudit(
+        "item_edit",
+        `همگام‌سازی ${invoiceLabel} با انبار ${(brandConfig.locations || LOCATIONS)[loc] || loc} (${touched} قلم)`
+      );
+    } catch {
+      // ignore if target branch inventory not yet initialized
+    }
+  };
+
+  const estimatedMonthlyPayroll = useMemo(() => {
+    if (livePayrollTotal !== null) return livePayrollTotal;
+    try {
+      const rawSettings = localStorage.getItem("boteh-hr-payroll-settings-v1");
+      const rawOverrides = localStorage.getItem("boteh-hr-payroll-overrides-v1");
+      const settings = resolvePayrollSettings(rawSettings ? JSON.parse(rawSettings) : null);
+      const overrides = rawOverrides ? JSON.parse(rawOverrides) : {};
+      return computePayrollDrafts(hrData, settings, overrides).totalNetPayable;
+    } catch {
+      return computePayrollDrafts(hrData).totalNetPayable;
+    }
+  }, [hrData, livePayrollTotal]);
 
   const recordWaste = (entry: WasteEntry) => {
     const next = [entry, ...wasteLog].slice(0, 300);
@@ -7310,6 +7039,9 @@ export default function App() {
 
   const activeLocationsMap = brandConfig?.locations || LOCATIONS;
   const activeFeatures = useMemo(() => resolveBrandFeatures(brandConfig), [brandConfig]);
+  const canAccessFinanceDept =
+    activeFeatures.showFinanceDepartment !== false &&
+    getFinancePermissions(identity?.role, identity?.financeAccess).canAccessFinance;
   const activeLogoUrl = brandConfig?.logoDataUrl || LOGO_URL;
 
   const tabs = [
@@ -7358,20 +7090,20 @@ export default function App() {
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="opacity-85">دانلود مستقیم ZIP استقرار لیارا:</span>
                 <a
-                  href="/api/liara/zip/boteh-backend.zip"
+                  href="/api/liara/zip/boteh-backend.zip?v=13.10"
                   download="boteh-backend.zip"
                   className="inline-flex items-center gap-1 bg-[#3F7D4C] hover:bg-[#356B40] text-white font-semibold px-2.5 py-0.5 rounded"
                 >
                   <Download size={11} />
-                  ZIP بک‌اند (v13.7 + lock)
+                  ZIP بک‌اند (v13.10)
                 </a>
                 <a
-                  href="/api/liara/zip/boteh-frontend.zip"
+                  href="/api/liara/zip/boteh-frontend.zip?v=12.20"
                   download="boteh-frontend.zip"
                   className="inline-flex items-center gap-1 bg-white text-[#002D1E] hover:bg-[#EAF6F3] font-semibold px-2.5 py-0.5 rounded"
                 >
                   <Download size={11} />
-                  ZIP فرانت (v12.15)
+                  ZIP فرانت (v12.20)
                 </a>
               </div>
               <div className="flex flex-wrap items-center gap-1">
@@ -7421,7 +7153,14 @@ export default function App() {
           </div>
         )}
 
-        <div className="max-w-3xl mx-auto px-3 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between gap-2">
+        {/* هدر موبایل و صفحه پیشخوان (در دسکتاپ داخل ۳ دپارتمان، سایدبار راست جایگزین می‌شود) */}
+        <div
+          className={`mx-auto px-3 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between gap-2 ${
+            department === "portal"
+              ? "max-w-3xl lg:max-w-7xl lg:px-6"
+              : "max-w-3xl lg:hidden"
+          }`}
+        >
           <div className="flex items-center gap-1.5 min-w-0">
             <div className="text-right min-w-0">
               <div className="text-xs sm:text-sm font-semibold text-[#002D1E] truncate max-w-[115px] sm:max-w-none">{identity.name}</div>
@@ -7447,12 +7186,12 @@ export default function App() {
             >
               {darkMode ? <Sun size={14} className="text-amber-400" /> : <Moon size={14} />}
             </button>
-            {activeFeatures.showHrDepartment !== false && department !== "portal" && (
+            {department !== "portal" && (
               <button
                 type="button"
                 onClick={() => setDepartment("portal")}
                 aria-label="تغییر دپارتمان کاری"
-                title="بازگشت به صفحه انتخاب دپارتمان"
+                title="بازگشت به پیشخوان و انتخاب بخش"
                 className="px-2 sm:px-2.5 py-1.5 rounded-lg bg-[#002D1E] text-white border border-[#002D1E] text-[11px] font-bold flex items-center gap-1 shadow-2xs shrink-0"
               >
                 <Building2 size={13} />
@@ -7461,6 +7200,7 @@ export default function App() {
             )}
           </div>
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <PWAInstallButton compact className="hidden sm:inline-flex" />
             <div className="text-lg sm:text-xl text-[#002D1E]" style={{ fontFamily: "Lalezar" }}>
               {brandConfig.brandName || "بوته"}
             </div>
@@ -7479,9 +7219,11 @@ export default function App() {
           </div>
         </div>
 
-        {/* تب‌های دپارتمان انبار و سفارشات (فقط وقتی کاربر وارد بخش انبار شده نمایش داده می‌شود) */}
-        {(department === "inventory" || activeFeatures.showHrDepartment === false) && (
-          <div className="max-w-3xl mx-auto px-4 pb-2 flex gap-1.5 overflow-x-auto">
+        {/* تب‌های افقی موبایل (در دسکتاپ به سایدبار حرفه‌ای سمت راست منتقل شده‌اند) */}
+        {(department === "inventory" ||
+          (activeFeatures.showHrDepartment === false &&
+            activeFeatures.showFinanceDepartment === false)) && (
+          <div className="lg:hidden max-w-3xl mx-auto px-4 pb-2 flex gap-1.5 overflow-x-auto no-scrollbar">
             {tabs.map((t) => (
               <button
                 key={t.id}
@@ -7494,12 +7236,12 @@ export default function App() {
               >
                 {t.label}
                 {t.id === "inventory" && low.length ? (
-                  <span className="mr-1 inline-flex w-4 h-4 items-center justify-center rounded-full bg-orange-600 text-white text-[9px]">
+                  <span className="mr-1 inline-flex w-4 h-4 items-center justify-center rounded-full bg-orange-600 text-white text-[9px] tabular-nums">
                     {low.length}
                   </span>
                 ) : null}
                 {t.id === "orders" && pendingOrdersCount ? (
-                  <span className="mr-1 inline-flex w-4 h-4 items-center justify-center rounded-full bg-orange-600 text-white text-[9px]">
+                  <span className="mr-1 inline-flex w-4 h-4 items-center justify-center rounded-full bg-orange-600 text-white text-[9px] tabular-nums">
                     {pendingOrdersCount}
                   </span>
                 ) : null}
@@ -7509,88 +7251,49 @@ export default function App() {
         )}
       </header>
 
-      <main className="max-w-3xl mx-auto px-4 py-4">
+      <main className="mx-auto px-3 sm:px-4 py-4 max-w-3xl lg:max-w-7xl lg:px-6 lg:py-5">
         <SyncBar
           sync={sync}
           isBasement={isBranch}
           loadError={loadError}
           usedCache={usedCache}
         />
-        {department === "portal" && activeFeatures.showHrDepartment !== false ? (
-          <div className="py-4 space-y-4">
-            <div className="text-center space-y-1">
-              <h1 className="text-base sm:text-lg font-bold text-[#002D1E]">
-                سامانه یکپارچه مدیریت {brandConfig.brandName || "بوته"}
-              </h1>
-              <p className="text-xs text-[#445140]">
-                لطفاً بخش مورد نظر خود را برای ورود انتخاب کنید
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              {/* کارت ورود به دپارتمان انبار و سفارشات */}
-              <button
-                type="button"
-                onClick={() => setDepartment("inventory")}
-                className="group text-right bg-white hover:bg-[#F7FBF4] border-2 border-[#DCE6D3] hover:border-[#002D1E] rounded-2xl p-5 transition shadow-sm flex flex-col justify-between gap-4"
-              >
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div className="w-12 h-12 rounded-2xl bg-[#002D1E] text-white flex items-center justify-center shadow-sm">
-                      <Building2 size={24} />
-                    </div>
-                    {(low.length > 0 || pendingOrdersCount > 0) && (
-                      <span className="px-2.5 py-1 rounded-full bg-orange-600 text-white text-xs font-bold tabular-nums">
-                        {low.length + pendingOrdersCount} اعلان فعال
-                      </span>
-                    )}
-                  </div>
-                  <div>
-                    <h2 className="text-base font-bold text-[#002D1E]">
-                      انبار و سفارشات مرکزی
-                    </h2>
-                    <p className="text-xs text-[#445140] mt-1 leading-5">
-                      مدیریت موجودی شعب، ثبت و ارسال سفارش‌ها، انبارگردانی، ضایعات و پیامک‌ها
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-center justify-between pt-3 border-t border-[#DCE6D3] text-xs font-bold text-[#3F7D4C]">
-                  <span>ورود به بخش انبار و سفارشات</span>
-                  <span>←</span>
-                </div>
-              </button>
-
-              {/* کارت ورود به دپارتمان منابع انسانی و KPI */}
-              <button
-                type="button"
-                onClick={() => setDepartment("hr")}
-                className="group text-right bg-white hover:bg-[#F7FBF4] border-2 border-[#DCE6D3] hover:border-[#002D1E] rounded-2xl p-5 transition shadow-sm flex flex-col justify-between gap-4"
-              >
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div className="w-12 h-12 rounded-2xl bg-[#3F7D4C] text-white flex items-center justify-center shadow-sm">
-                      <UsersRound size={24} />
-                    </div>
-                    <span className="px-2.5 py-1 rounded-full bg-[#F7FBF4] border border-[#DCE6D3] text-[#002D1E] text-xs font-bold tabular-nums">
-                      {(hrData.employees || []).filter((e) => e.active !== false).length} پرسنل فعال
-                    </span>
-                  </div>
-                  <div>
-                    <h2 className="text-base font-bold text-[#002D1E]">
-                      منابع انسانی و ارزیابی KPI
-                    </h2>
-                    <p className="text-xs text-[#445140] mt-1 leading-5">
-                      برنامه شیفت و وظایف روزانه، چک‌لیست شب، پرونده تشویق و تذکر، کارنامه KPI و فرهنگ سازمانی
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-center justify-between pt-3 border-t border-[#DCE6D3] text-xs font-bold text-[#3F7D4C]">
-                  <span>ورود به بخش منابع انسانی</span>
-                  <span>←</span>
-                </div>
-              </button>
-            </div>
-          </div>
+        {department === "portal" &&
+        (activeFeatures.showHrDepartment !== false ||
+          activeFeatures.showFinanceDepartment !== false) ? (
+          <ExecutiveDashboard
+            brandName={brandConfig.brandName || "بوته"}
+            identity={identity}
+            inventory={liveInventory}
+            orders={liveOrders}
+            wasteLog={wasteLog}
+            hrData={hrData}
+            financeData={financeData}
+            locationsMap={activeLocationsMap}
+            showHrDepartment={activeFeatures.showHrDepartment !== false}
+            showFinanceDepartment={canAccessFinanceDept}
+            onEnterInventory={(targetTab) => {
+              if (targetTab) setTab(targetTab);
+              setDepartment("inventory");
+            }}
+            onEnterHr={(targetTab) => {
+              setHrInitialTab(
+                (targetTab as
+                  | "schedule"
+                  | "checklist"
+                  | "dossiers"
+                  | "kpi"
+                  | "payroll"
+                  | "culture") || "schedule"
+              );
+              setDepartment("hr");
+            }}
+            onEnterFinance={(targetTab) => {
+              if (!canAccessFinanceDept) return;
+              setFinanceInitialTab(targetTab || "closing");
+              setDepartment("finance");
+            }}
+          />
         ) : department === "hr" && activeFeatures.showHrDepartment !== false ? (
           <HrDepartment
             hrData={hrData}
@@ -7598,7 +7301,25 @@ export default function App() {
             identity={identity}
             activeLocation={activeLocation}
             brandName={brandConfig.brandName || "بوته"}
+            tagline={brandConfig.tagline}
             logoUrl={activeLogoUrl}
+            roleLabel={ROLE_LABELS[identity.role] || identity.role}
+            darkMode={darkMode}
+            onToggleDarkMode={() => toggleDarkMode(!darkMode)}
+            onRefresh={load}
+            onLogout={logout}
+            showFinanceDepartment={canAccessFinanceDept}
+            onGoDepartment={(dept) => {
+              if (dept === "finance" && !canAccessFinanceDept) return;
+              setDepartment(dept);
+            }}
+            onOpenFinancePayroll={() => {
+              if (!canAccessFinanceDept) return;
+              setFinanceInitialTab("payroll");
+              setDepartment("finance");
+            }}
+            onPayrollTotalChange={setLivePayrollTotal}
+            initialSubTab={hrInitialTab}
             auditLog={auditLog}
             wasteLog={wasteLog}
             systemUsers={users}
@@ -7611,15 +7332,84 @@ export default function App() {
               }
             }}
           />
+        ) : department === "finance" && canAccessFinanceDept ? (
+          <FinanceDepartment
+            financeData={financeData}
+            onSaveFinanceData={saveFinanceData}
+            onSyncInvoiceToInventory={syncInvoiceToInventory}
+            estimatedMonthlyPayroll={estimatedMonthlyPayroll}
+            hrData={hrData}
+            systemUsers={users}
+            onUpdateUserFinanceAccess={
+              isCEO
+                ? async (userId, access) => {
+                    await apiEditUser(userId, { financeAccess: access });
+                    setUsers(await apiUsers());
+                  }
+                : undefined
+            }
+            onPayrollTotalChange={setLivePayrollTotal}
+            inventory={liveInventory}
+            orders={liveOrders}
+            wasteLog={wasteLog}
+            identity={identity}
+            roleLabel={ROLE_LABELS[identity.role] || identity.role}
+            locationsMap={activeLocationsMap}
+            brandName={brandConfig.brandName || "بوته"}
+            tagline={brandConfig.tagline}
+            logoUrl={activeLogoUrl}
+            darkMode={darkMode}
+            onToggleDarkMode={() => toggleDarkMode(!darkMode)}
+            onRefresh={load}
+            onLogout={logout}
+            onGoDepartment={(dept) => setDepartment(dept)}
+            initialTab={financeInitialTab}
+          />
         ) : (
-          <>
+          <div className="lg:flex lg:items-start lg:gap-5">
+            <DesktopSidebar
+              brandName={brandConfig.brandName || "بوته"}
+              tagline={brandConfig.tagline}
+              logoUrl={activeLogoUrl}
+              identity={identity}
+              roleLabel={ROLE_LABELS[identity.role] || identity.role}
+              isCEO={isCEO}
+              isBranch={isBranch}
+              locationsMap={activeLocationsMap}
+              viewLocation={viewLocation}
+              onChangeViewLocation={setViewLocation}
+              tabs={tabs}
+              activeTab={tab}
+              onSelectTab={setTab}
+              totalItemsCount={liveInventory.length}
+              lowStockCount={low.length}
+              pendingOrdersCount={pendingOrdersCount}
+              darkMode={darkMode}
+              onToggleDarkMode={() => toggleDarkMode(!darkMode)}
+              onRefresh={load}
+              onLogout={logout}
+              showHrDepartment={activeFeatures.showHrDepartment !== false}
+              showFinanceDepartment={canAccessFinanceDept}
+              onGoDepartment={(dept) => {
+                if (dept === "finance" && !canAccessFinanceDept) return;
+                setDepartment(dept);
+              }}
+              onQuickNewOrder={() => {
+                setOrdersMode("new");
+                setTab("orders");
+              }}
+            />
+            <div className="flex-1 min-w-0">
             {isCEO && (tab === "inventory" || tab === "reports") && (
-              <div className="mb-3 bg-white border border-[#DCE6D3] rounded-xl p-3">
-                <div className="text-xs text-gray-500 mb-1">مشاهده موجودی شعبه:</div>
+              <div className="lg:hidden mb-2.5 bg-white border border-[#DCE6D3] rounded-xl px-3 py-2 flex items-center justify-between gap-2.5">
+                <span className="text-xs font-medium text-[#6E7D66] whitespace-nowrap shrink-0">
+                  شعبه فعال:
+                </span>
                 <select
                   value={viewLocation}
                   onChange={(e) => setViewLocation(e.target.value)}
-                  className="w-full border rounded-xl px-3 py-2.5 text-sm bg-white"
+                  aria-label="انتخاب شعبه فعال"
+                  className="flex-1 min-w-0 border border-[#DCE6D3] rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[#002D1E] bg-[#F7FBF4]"
                 >
                   {Object.entries(activeLocationsMap).map(([k, v]) => (
                     <option key={k} value={k}>
@@ -7630,7 +7420,7 @@ export default function App() {
               </div>
             )}
             {isBranch && tab === "inventory" && (
-              <div className="mb-3">
+              <div className="lg:hidden mb-3">
                 <button
                   onClick={() => {
                     setOrdersMode("new");
@@ -7645,25 +7435,57 @@ export default function App() {
             {loading ? (
               <div className="text-center py-12 text-sm text-gray-500">در حال بارگذاری…</div>
             ) : tab === "inventory" ? (
-              <Inventory
-                inventory={liveInventory}
-                categories={catalogMeta.categories}
-                units={catalogMeta.units}
-                identity={identity}
-                activeLocation={activeLocation}
-                sync={sync}
-                draftedIds={draftedIds}
-                suggestions={suggestions}
-                orders={liveOrders}
-                wasteLog={wasteLog}
-                features={activeFeatures}
-                onQty={queueQty}
-                onSaveFull={queueFull}
-                onSaveSuggestions={queueSuggestions}
-                onSaveCatalogMeta={saveCatalogMeta}
-                onRecordWaste={recordWaste}
-                onRecordAudit={recordAudit}
-              />
+              <>
+                {isCEO &&
+                  liveInventory.length > 0 &&
+                  liveInventory.every((i) => Number(i.quantity) === 0) && (
+                    <div className="mb-3 rounded-2xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 font-bold">
+                          <Database size={15} className="shrink-0 text-amber-700" />
+                          <span>
+                            موجودی «{activeLocationsMap[activeLocation] || activeLocation}» صفر است
+                          </span>
+                        </div>
+                        <SectionHelpPopover
+                          title="بررسی موجودی صفر"
+                          size="sm"
+                          tips={[
+                            "اگر داده‌های قبلی روی دیتابیس دیگری ثبت شده یا کش مرورگر قدیمی است، از بخش مدیریت دیتابیس در تنظیمات می‌توانید وضعیت را بررسی و بازیابی کنید.",
+                          ]}
+                        />
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setTab("settings")}
+                          className="px-3 py-1.5 rounded-xl bg-[#002D1E] text-white text-xs font-semibold"
+                        >
+                          بررسی دیتابیس در تنظیمات
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                <Inventory
+                  inventory={liveInventory}
+                  categories={catalogMeta.categories}
+                  units={catalogMeta.units}
+                  identity={identity}
+                  activeLocation={activeLocation}
+                  sync={sync}
+                  draftedIds={draftedIds}
+                  suggestions={suggestions}
+                  orders={liveOrders}
+                  wasteLog={wasteLog}
+                  features={activeFeatures}
+                  onQty={queueQty}
+                  onSaveFull={queueFull}
+                  onSaveSuggestions={queueSuggestions}
+                  onSaveCatalogMeta={saveCatalogMeta}
+                  onRecordWaste={recordWaste}
+                  onRecordAudit={recordAudit}
+                />
+              </>
             ) : tab === "orders" ? (
               <Orders
                 orders={liveOrders}
@@ -7705,9 +7527,9 @@ export default function App() {
             ) : tab === "liara" ? (
               <LiaraExportPanel />
             ) : (
-              <>
+              <div className="space-y-3">
                 {smsRetryMsg && (
-                  <div className="mb-3 text-xs bg-white border border-[#DCE6D3] rounded-lg p-2">
+                  <div className="text-xs bg-white border border-[#DCE6D3] rounded-xl p-2.5">
                     {smsRetryMsg}
                   </div>
                 )}
@@ -7732,9 +7554,19 @@ export default function App() {
                   onTest={() => setSmsFor({ order: null, kind: "manual" })}
                   onRetry={retrySms}
                 />
-              </>
+                {isCEO && (
+                  <DbRecoveryPanel
+                    locationsMap={activeLocationsMap}
+                    fetchDiagnostics={apiAdminDbDiagnostics}
+                    recoverInventory={apiAdminDbRecover}
+                    onClearBrowserCache={clearLocalInventoryCache}
+                    onRecovered={load}
+                  />
+                )}
+              </div>
             )}
-          </>
+            </div>
+          </div>
         )}
       </main>
       {smsFor && (

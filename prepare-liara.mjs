@@ -67,11 +67,14 @@ function buildZipBuffer(entries) {
     const compBuf = useDeflate ? deflated : rawBuf;
     const method = useDeflate ? 8 : 0;
 
+    const isAscii = /^[\x00-\x7F]*$/.test(entry.name);
+    const gpFlag = isAscii ? 0x0000 : 0x0800;
+
     // Local file header (30 bytes + name)
     const localHeader = Buffer.alloc(30);
     localHeader.writeUInt32LE(0x04034b50, 0); // signature
     localHeader.writeUInt16LE(20, 4); // version needed
-    localHeader.writeUInt16LE(0x0800, 6); // UTF-8 flag
+    localHeader.writeUInt16LE(gpFlag, 6); // flag
     localHeader.writeUInt16LE(method, 8); // compression method
     localHeader.writeUInt16LE(0, 10); // mod time
     localHeader.writeUInt16LE(0x5821, 12); // mod date
@@ -88,7 +91,7 @@ function buildZipBuffer(entries) {
     centralHeader.writeUInt32LE(0x02014b50, 0);
     centralHeader.writeUInt16LE((3 << 8) | 20, 4); // version made by: Unix (3), spec 2.0
     centralHeader.writeUInt16LE(20, 6); // version needed
-    centralHeader.writeUInt16LE(0x0800, 8); // UTF-8 flag
+    centralHeader.writeUInt16LE(gpFlag, 8); // flag
     centralHeader.writeUInt16LE(method, 10);
     centralHeader.writeUInt16LE(0, 12);
     centralHeader.writeUInt16LE(0x5821, 14);
@@ -122,12 +125,316 @@ function buildZipBuffer(entries) {
 }
 
 /* =========================================================================
- * 1) Patch backend/server.js -> v13.7
+ * 1) Patch backend/server.js -> v13.10 (Smart Non-Zero DB Picker + DB Diagnostics & Recovery)
  * ========================================================================= */
 if (fs.existsSync(backendSrc)) {
   let serverCode = fs.readFileSync(backendSrc, "utf8");
 
-  serverCode = serverCode.replace('const VERSION = "v13.4";', 'const VERSION = "v13.7";');
+  serverCode = serverCode.replace('const VERSION = "v13.4";', 'const VERSION = "v13.10";');
+
+  // Support MONGODB_URI / MONGO_URI / DATABASE_URL / MONGO_URL + smart DB_NAME detection
+  serverCode = serverCode.replace(
+    `const MONGODB_URI = process.env.MONGODB_URI;
+const DB_NAME = process.env.DB_NAME || "boteh";`,
+    `function cleanEnvVal(v) {
+  return String(v ?? "").trim().replace(/^["']|["']$/g, "").trim();
+}
+function extractDbNameFromUri(uri) {
+  const s = cleanEnvVal(uri);
+  if (!s) return "";
+  try {
+    const m = s.match(/^mongodb(?:\\+srv)?:\\/\\/[^/]*\\/([^?]*)/i);
+    return m && m[1] ? decodeURIComponent(m[1]).trim() : "";
+  } catch {
+    return "";
+  }
+}
+function sanitizeDbError(err) {
+  const raw = err && err.message ? String(err.message) : String(err || "unknown_db_error");
+  return raw.replace(/(mongodb(?:\\+srv)?:\\/\\/)([^@\\s/]+)@/gi, "$1***:***@");
+}
+const FA_DIGITS = "۰۱۲۳۴۵۶۷۸۹";
+const AR_DIGITS = "٠١٢٣٤٥٦٧٨٩";
+function toAsciiNum(val) {
+  if (typeof val === "number") return Number.isFinite(val) ? val : 0;
+  const s = String(val ?? "")
+    .replace(/[۰-۹]/g, (d) => String(FA_DIGITS.indexOf(d)))
+    .replace(/[٠-٩]/g, (d) => String(AR_DIGITS.indexOf(d)))
+    .trim();
+  const n = Number(s);
+  return Number.isFinite(n) ? n : 0;
+}
+function summarizeInventoryValue(rawValue) {
+  if (!rawValue) return { totalItems: 0, nonZeroItems: 0, totalQuantity: 0 };
+  let arr = rawValue;
+  if (typeof rawValue === "string") {
+    try { arr = JSON.parse(rawValue); } catch { return { totalItems: 0, nonZeroItems: 0, totalQuantity: 0 }; }
+  }
+  if (!Array.isArray(arr)) return { totalItems: 0, nonZeroItems: 0, totalQuantity: 0 };
+  let nonZeroItems = 0;
+  let totalQuantity = 0;
+  for (const item of arr) {
+    if (!item || typeof item !== "object") continue;
+    const rawQty = item.quantity !== undefined ? item.quantity : (item.qty !== undefined ? item.qty : item.count);
+    const qty = Math.max(0, toAsciiNum(rawQty));
+    if (qty > 0) {
+      nonZeroItems += 1;
+      totalQuantity += qty;
+    }
+  }
+  return { totalItems: arr.length, nonZeroItems, totalQuantity };
+}
+const SYSTEM_DBS = new Set(["admin", "local", "config"]);
+const URI_ENV_CANDIDATES = ["MONGODB_URI", "MONGO_URI", "DATABASE_URL", "MONGO_URL"];
+let MONGODB_URI = "";
+let MONGO_ENV_VAR = null;
+for (const k of URI_ENV_CANDIDATES) {
+  const val = cleanEnvVal(process.env[k]);
+  if (val) {
+    MONGODB_URI = val;
+    MONGO_ENV_VAR = k;
+    break;
+  }
+}
+const EXPLICIT_DB_NAME = cleanEnvVal(process.env.DB_NAME);
+const URI_DB_NAME = extractDbNameFromUri(MONGODB_URI);
+const DEFAULT_DB_NAME = "boteh";
+let activeDbName = EXPLICIT_DB_NAME || URI_DB_NAME || DEFAULT_DB_NAME;`
+  );
+
+  // Replace connectDB with race-free singleton, smart non-zero inventory DB detection, ping & auto-reconnect
+  serverCode = serverCode.replace(
+    `let client, collection;
+async function connectDB() {
+  if (collection) return collection;
+  client = new MongoClient(MONGODB_URI);
+  await client.connect();
+  const db = client.db(DB_NAME);
+  collection = db.collection(COLLECTION_NAME);
+  await collection.createIndex({ key: 1 }, { unique: true });
+  return collection;
+}`,
+    `let client = null;
+let dbInstance = null;
+let collection = null;
+let connectPromise = null;
+let alternateDbHint = null;
+
+function resetDbState() {
+  collection = null;
+  dbInstance = null;
+  connectPromise = null;
+}
+
+function parseInventoryKeyMeta(key) {
+  const k = String(key || "");
+  if (k === "boteh-inventory-items") {
+    return { isInventory: true, location: "legacy", isLegacy: true, isBackup: false };
+  }
+  if (k.startsWith("boteh-inventory-items:")) {
+    return { isInventory: true, location: k.slice("boteh-inventory-items:".length), isLegacy: false, isBackup: false };
+  }
+  if (k.startsWith("boteh-backup-inventory:")) {
+    const rest = k.slice("boteh-backup-inventory:".length);
+    return { isInventory: true, location: rest.split(":")[0] || "branch1", isLegacy: false, isBackup: true };
+  }
+  return { isInventory: false, location: "", isLegacy: false, isBackup: false };
+}
+
+async function inspectKvCollection(cli, dbName, colName) {
+  const col = cli.db(dbName).collection(colName);
+  const docsCount = await col.countDocuments();
+  if (!docsCount) {
+    return {
+      dbName,
+      collection: colName,
+      docsCount: 0,
+      inventoryKeys: [],
+      nonZeroInventoryItems: 0,
+      totalInventoryItems: 0,
+      hasUsers: false,
+      hasOrders: false,
+      ordersCount: 0,
+      latestUpdatedAt: 0,
+    };
+  }
+  const docs = await col.find({}, { projection: { _id: 0, key: 1, value: 1, updatedAt: 1 } }).limit(200).toArray();
+  const inventoryKeys = [];
+  let nonZeroInventoryItems = 0;
+  let totalInventoryItems = 0;
+  let hasUsers = false;
+  let hasOrders = false;
+  let ordersCount = 0;
+  let latestUpdatedAt = 0;
+
+  for (const d of docs) {
+    if (!d || typeof d.key !== "string") continue;
+    if (d.updatedAt && d.updatedAt > latestUpdatedAt) latestUpdatedAt = d.updatedAt;
+    if (d.key === "boteh-users") hasUsers = true;
+    if (d.key === "boteh-central-orders") {
+      hasOrders = true;
+      try {
+        const parsedOrders = JSON.parse(d.value || "[]");
+        if (Array.isArray(parsedOrders)) ordersCount = parsedOrders.length;
+      } catch {}
+    }
+    const meta = parseInventoryKeyMeta(d.key);
+    if (meta.isInventory) {
+      const s = summarizeInventoryValue(d.value);
+      inventoryKeys.push({
+        key: d.key,
+        location: meta.location,
+        totalItems: s.totalItems,
+        nonZeroItems: s.nonZeroItems,
+        totalQuantity: s.totalQuantity,
+        updatedAt: d.updatedAt || 0,
+        isLegacy: meta.isLegacy,
+        isBackup: meta.isBackup,
+      });
+      if (!meta.isBackup) {
+        nonZeroInventoryItems += s.nonZeroItems;
+        totalInventoryItems += s.totalItems;
+      }
+    }
+  }
+
+  return {
+    dbName,
+    collection: colName,
+    docsCount,
+    inventoryKeys,
+    nonZeroInventoryItems,
+    totalInventoryItems,
+    hasUsers,
+    hasOrders,
+    ordersCount,
+    latestUpdatedAt,
+  };
+}
+
+async function scanAllAccessibleDatabases(cli) {
+  const dbNames = new Set([DEFAULT_DB_NAME]);
+  if (URI_DB_NAME) dbNames.add(URI_DB_NAME);
+  if (EXPLICIT_DB_NAME) dbNames.add(EXPLICIT_DB_NAME);
+  try {
+    const listed = await cli.db().admin().listDatabases();
+    for (const d of listed.databases || []) {
+      if (d?.name && !SYSTEM_DBS.has(d.name)) dbNames.add(d.name);
+    }
+  } catch {
+    // Cluster-wide listDatabases may be restricted; keep known candidate DB names
+    ["my-app", "boteh", "bouteh", "test"].forEach((n) => dbNames.add(n));
+  }
+
+  const results = [];
+  for (const dbName of dbNames) {
+    if (SYSTEM_DBS.has(dbName)) continue;
+    let colNames = [COLLECTION_NAME];
+    try {
+      const cols = await cli.db(dbName).listCollections({}, { nameOnly: true }).toArray();
+      if (cols.length) {
+        colNames = cols.map((c) => c.name).filter((n) => n && !n.startsWith("system."));
+      }
+    } catch {
+      colNames = [COLLECTION_NAME];
+    }
+    for (const colName of colNames) {
+      try {
+        const info = await inspectKvCollection(cli, dbName, colName);
+        if (info.docsCount > 0 || (dbName === activeDbName && colName === COLLECTION_NAME)) {
+          results.push(info);
+        }
+      } catch {}
+    }
+  }
+  return results;
+}
+
+function pickBestDatabase(scanned) {
+  if (EXPLICIT_DB_NAME) return EXPLICIT_DB_NAME;
+  const botehCols = scanned.filter((s) => s.collection === COLLECTION_NAME && s.docsCount > 0);
+  if (!botehCols.length) return URI_DB_NAME || DEFAULT_DB_NAME;
+  const sorted = [...botehCols].sort((a, b) => {
+    if (a.nonZeroInventoryItems !== b.nonZeroInventoryItems) {
+      return b.nonZeroInventoryItems - a.nonZeroInventoryItems;
+    }
+    const aRich = (a.hasUsers ? 1 : 0) + (a.hasOrders ? 1 : 0);
+    const bRich = (b.hasUsers ? 1 : 0) + (b.hasOrders ? 1 : 0);
+    if (aRich !== bRich) return bRich - aRich;
+    if (a.docsCount !== b.docsCount) return b.docsCount - a.docsCount;
+    if (a.dbName === DEFAULT_DB_NAME && b.dbName !== DEFAULT_DB_NAME) return -1;
+    if (b.dbName === DEFAULT_DB_NAME && a.dbName !== DEFAULT_DB_NAME) return 1;
+    if (a.dbName === URI_DB_NAME && b.dbName !== URI_DB_NAME) return -1;
+    if (b.dbName === URI_DB_NAME && a.dbName !== URI_DB_NAME) return 1;
+    return (b.latestUpdatedAt || 0) - (a.latestUpdatedAt || 0);
+  });
+  return sorted[0].dbName;
+}
+
+async function connectDB() {
+  if (!MONGODB_URI) {
+    throw new Error("MONGODB_URI تنظیم نشده است (هیچ‌کدام از MONGODB_URI / MONGO_URI / DATABASE_URL مقدار ندارند).");
+  }
+  if (collection) return collection;
+  if (connectPromise) return connectPromise;
+
+  connectPromise = (async () => {
+    const cli = new MongoClient(MONGODB_URI, {
+      serverSelectionTimeoutMS: 10000,
+      connectTimeoutMS: 10000,
+      socketTimeoutMS: 45000,
+      maxPoolSize: 20,
+    });
+    try {
+      await cli.connect();
+      const scanned = await scanAllAccessibleDatabases(cli);
+      const chosenDb = pickBestDatabase(scanned);
+
+      alternateDbHint = null;
+      const chosenInfo = scanned.find((s) => s.dbName === chosenDb && s.collection === COLLECTION_NAME);
+      const altWithStock = scanned.find(
+        (s) => s.dbName !== chosenDb && s.nonZeroInventoryItems > 0
+      );
+      if (altWithStock && (!chosenInfo || chosenInfo.nonZeroInventoryItems === 0)) {
+        alternateDbHint = {
+          dbName: altWithStock.dbName,
+          collection: altWithStock.collection,
+          docsCount: altWithStock.docsCount,
+          nonZeroInventoryItems: altWithStock.nonZeroInventoryItems,
+        };
+      }
+
+      const db = cli.db(chosenDb);
+      await db.command({ ping: 1 });
+      const col = db.collection(COLLECTION_NAME);
+      await col.createIndex({ key: 1 }, { unique: true });
+
+      cli.on("error", (err) => {
+        console.error("MongoDB client error:", sanitizeDbError(err));
+        if (client === cli) resetDbState();
+      });
+      cli.on("close", () => {
+        if (client === cli) resetDbState();
+      });
+
+      client = cli;
+      dbInstance = db;
+      collection = col;
+      activeDbName = chosenDb;
+      const docsCount = await col.countDocuments();
+      console.log(\`✅ MongoDB connected (env: \${MONGO_ENV_VAR}, db: \${activeDbName}, collection: \${COLLECTION_NAME}, docs: \${docsCount})\`);
+      return col;
+    } catch (e) {
+      resetDbState();
+      try { await cli.close(); } catch {}
+      throw e;
+    }
+  })();
+
+  return connectPromise;
+}`
+  );
+
   serverCode = serverCode.replace(
     'const KEY_SMS_LOG = "boteh-sms-log";',
     `const KEY_SMS_LOG = "boteh-sms-log";
@@ -135,7 +442,8 @@ const KEY_CATALOG_META = "boteh-catalog-meta";
 const KEY_WASTE_LOG = "boteh-waste-log";
 const KEY_AUDIT_LOG = "boteh-audit-log";
 const KEY_BRAND_CONFIG = "boteh-brand-config";
-const KEY_HR_DATA = "boteh-hr-data";`
+const KEY_HR_DATA = "boteh-hr-data";
+const KEY_FINANCE_DATA = "boteh-finance-data";`
   );
 
   // Add multiPartSms & partCharLimit to DEFAULT_SMS_SETTINGS
@@ -148,16 +456,24 @@ const KEY_HR_DATA = "boteh-hr-data";`
   partCharLimit: 140,`
   );
 
-  // Add KEY_CATALOG_META, KEY_WASTE_LOG, KEY_AUDIT_LOG, KEY_BRAND_CONFIG, KEY_HR_DATA read/write permissions
+  // Add accountant & cashier roles to ROLES
+  serverCode = serverCode.replace(
+    'const ROLES = { ceo: "مدیرعامل", branch_manager: "سرپرست شعبه", staff: "کارمند" };',
+    'const ROLES = { ceo: "مدیرعامل", accountant: "مسئول مالی / حسابدار", branch_manager: "سرپرست شعبه", cashier: "صندوقدار", staff: "کارمند" };'
+  );
+
+  // Add KEY_CATALOG_META, KEY_WASTE_LOG, KEY_AUDIT_LOG, KEY_BRAND_CONFIG, KEY_HR_DATA, KEY_FINANCE_DATA read/write permissions (blocking staff from finance)
   serverCode = serverCode.replace(
     `  if (key === KEY_SMS_SETTINGS) return true;              // فقط خواندن تنظیمات پیامک`,
-    `  if (key === KEY_SMS_SETTINGS || key === KEY_CATALOG_META || key === KEY_BRAND_CONFIG || key === KEY_HR_DATA) return true; // خواندن تنظیمات پیامک، دسته‌ها، برند و منابع انسانی
+    `  if (key === KEY_FINANCE_DATA) return ["ceo", "accountant", "branch_manager", "cashier"].includes(u.role);
+  if (key === KEY_SMS_SETTINGS || key === KEY_CATALOG_META || key === KEY_BRAND_CONFIG || key === KEY_HR_DATA) return true; // خواندن تنظیمات پیامک، دسته‌ها، برند و منابع انسانی
   if (key === KEY_WASTE_LOG || key === KEY_AUDIT_LOG) return true; // مشاهده گزارش ضایعات و حسابرسی`
   );
   serverCode = serverCode.replace(
     `  if (key === KEY_SMS_SETTINGS || key === KEY_SMS_LOG) return false;   // فقط مدیرعامل`,
-    `  if (key === KEY_CATALOG_META) return isBranchManager(u);
-  if (key === KEY_WASTE_LOG || key === KEY_AUDIT_LOG || key === KEY_HR_DATA) return true; // ثبت ضایعات، لاگ انبارگردانی و داده‌های منابع انسانی/چک‌لیست
+    `  if (key === KEY_FINANCE_DATA) return ["ceo", "accountant", "branch_manager", "cashier"].includes(u.role);
+  if (key === KEY_CATALOG_META) return isBranchManager(u);
+  if (key === KEY_WASTE_LOG || key === KEY_AUDIT_LOG || key === KEY_HR_DATA) return true; // ثبت ضایعات، لاگ انبارگردانی و داده‌های منابع انسانی
   if (key === KEY_SMS_SETTINGS || key === KEY_SMS_LOG || key === KEY_BRAND_CONFIG) return false;   // فقط مدیرعامل`
   );
 
@@ -181,20 +497,17 @@ const KEY_HR_DATA = "boteh-hr-data";`
 
   // Update POST /api/inventory/:loc/quantities to support dynamic locations from KEY_BRAND_CONFIG
   serverCode = serverCode.replace(
-    `    const loc = req.params.loc;
-    if (!LOCATIONS[loc]) return res.status(400).json({ error: "invalid_location" });`,
-    `    const loc = req.params.loc;
+    `    const loc = String(req.params.loc || "");
+    if (!LOCATIONS[loc]) return res.status(400).json({ ok: false, error: "invalid_location" });`,
+    `    const loc = String(req.params.loc || "");
     let allowedLocs = { ...LOCATIONS };
     try {
-      const bcRaw = await storeGet(KEY_BRAND_CONFIG);
-      if (bcRaw) {
-        const bc = JSON.parse(bcRaw);
-        if (bc?.locations && typeof bc.locations === "object") {
-          allowedLocs = { ...allowedLocs, ...bc.locations };
-        }
+      const bc = await readJSON(KEY_BRAND_CONFIG, null);
+      if (bc && bc.locations && typeof bc.locations === "object") {
+        allowedLocs = { ...allowedLocs, ...bc.locations };
       }
     } catch {}
-    if (!allowedLocs[loc]) return res.status(400).json({ error: "invalid_location" });`
+    if (!allowedLocs[loc]) return res.status(400).json({ ok: false, error: "invalid_location" });`
   );
 
   // Update PATCH /api/orders/:id to accept partial fulfillment items and note
@@ -528,9 +841,265 @@ const smsRate = new Map();`
     res.json({ ok: true, entry: entries[0], entries, totalParts: entries.length });`
   );
 
+  // Upgrade /health to run real MongoDB ping + aggregate non-PII inventory & multi-DB diagnostics
   serverCode = serverCode.replace(
-    `if (!row) return res.status(404).json({ error: "not_found" });`,
-    `if (!row) return res.json({ ok: true, key, value: null, updatedAt: 0 });`
+    `app.get("/health", async (req, res) => {
+  try {
+    await connectDB();
+    res.json({
+      ok: true,
+      version: VERSION,
+      db: "connected",
+      bootstrapConfigured: Boolean(BOOTSTRAP_MANAGER_CODE) && Boolean(BOOTSTRAP_MANAGER_PASSWORD),
+      smsConfigured: smsConfigured(),
+      smsProvider: SMS_PROVIDER,
+      smsDryRun: SMS_DRY_RUN,
+      smsSenderSet: Boolean(SMS_SENDER),
+      melipayamakUserSet: Boolean(MELIPAYAMAK_USERNAME),
+      patternsEnabled: Boolean(SMS_PROVIDER === "melipayamak"),
+      patternMethod: MELIPAYAMAK_PATTERN_METHOD,
+      patternOnlyForAuto: !SMS_ALLOW_PLAIN_AUTO,
+    });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});`,
+    `app.get("/health", async (req, res) => {
+  const strict = req.query.strict === "1" || req.query.strict === "true";
+  try {
+    const t0 = Date.now();
+    const col = await Promise.race([
+      connectDB(),
+      new Promise((_, reject) =>
+        setTimeout(() => reject(new Error("db_ping_timeout_4000ms")), 4000)
+      ),
+    ]);
+    if (dbInstance) await dbInstance.command({ ping: 1 });
+    const dbPingMs = Date.now() - t0;
+    const activeInfo = await inspectKvCollection(client, activeDbName, COLLECTION_NAME);
+    const scanned = await scanAllAccessibleDatabases(client);
+    const docs = await col.find({}, { projection: { _id: 0, key: 1 } }).toArray();
+    const keySet = new Set(docs.map((d) => d.key));
+    const inventoryLocationsCount = docs.filter((d) =>
+      String(d.key).startsWith("boteh-inventory-items:")
+    ).length;
+    res.json({
+      ok: true,
+      version: VERSION,
+      db: "connected",
+      dbPingMs,
+      dbName: activeDbName,
+      uriDbName: URI_DB_NAME || null,
+      dbEnvVar: MONGO_ENV_VAR,
+      collection: COLLECTION_NAME,
+      documentsCount: docs.length,
+      hasUsers: keySet.has(KEY_USERS),
+      hasOrders: keySet.has(KEY_ORDERS),
+      ordersCount: activeInfo.ordersCount,
+      hasHrData: keySet.has(KEY_HR_DATA),
+      inventoryLocationsCount,
+      inventorySummary: activeInfo.inventoryKeys,
+      databasesScanned: scanned.map((s) => ({
+        dbName: s.dbName,
+        collection: s.collection,
+        docsCount: s.docsCount,
+        nonZeroInventoryItems: s.nonZeroInventoryItems,
+        totalInventoryItems: s.totalInventoryItems,
+        hasUsers: s.hasUsers,
+        hasOrders: s.hasOrders,
+        isActive: s.dbName === activeDbName && s.collection === COLLECTION_NAME,
+      })),
+      ...(alternateDbHint ? { alternateDbWithData: alternateDbHint } : {}),
+      bootstrapConfigured: Boolean(BOOTSTRAP_MANAGER_CODE) && Boolean(BOOTSTRAP_MANAGER_PASSWORD),
+      smsConfigured: smsConfigured(),
+      smsProvider: SMS_PROVIDER,
+      smsDryRun: SMS_DRY_RUN,
+      smsSenderSet: Boolean(SMS_SENDER),
+      melipayamakUserSet: Boolean(MELIPAYAMAK_USERNAME),
+      patternsEnabled: Boolean(SMS_PROVIDER === "melipayamak"),
+      patternMethod: MELIPAYAMAK_PATTERN_METHOD,
+      patternOnlyForAuto: !SMS_ALLOW_PLAIN_AUTO,
+    });
+  } catch (e) {
+    res.status(strict ? 503 : 200).json({
+      ok: false,
+      version: VERSION,
+      db: "error",
+      dbConfigured: Boolean(MONGODB_URI),
+      dbEnvVar: MONGO_ENV_VAR,
+      dbName: activeDbName,
+      error: sanitizeDbError(e),
+    });
+  }
+});
+
+/* -------- CEO-only DB Diagnostics & Inventory Recovery Endpoints -------- */
+const SAFE_IDENT_RE = /^[a-zA-Z0-9_.-]{1,64}$/;
+const SAFE_INV_KEY_RE = /^(?:boteh-inventory-items(?::[a-zA-Z0-9_-]{1,32})?|boteh-backup-inventory:[a-zA-Z0-9_:-]{1,64})$/;
+const SAFE_LOC_RE = /^[a-zA-Z0-9_-]{1,32}$/;
+
+app.get("/api/admin/db-diagnostics", auth, async (req, res) => {
+  if (!isCEO(req.user)) return res.status(403).json({ ok: false, error: "ceo_only" });
+  try {
+    await connectDB();
+    const activeInfo = await inspectKvCollection(client, activeDbName, COLLECTION_NAME);
+    const scanned = await scanAllAccessibleDatabases(client);
+    res.json({
+      ok: true,
+      version: VERSION,
+      dbName: activeDbName,
+      uriDbName: URI_DB_NAME || null,
+      collection: COLLECTION_NAME,
+      storageMode: "mongodb",
+      documentsCount: activeInfo.docsCount,
+      ordersCount: activeInfo.ordersCount,
+      inventoryKeys: activeInfo.inventoryKeys,
+      databases: scanned.map((s) => ({
+        dbName: s.dbName,
+        collection: s.collection,
+        docsCount: s.docsCount,
+        inventoryKeys: s.inventoryKeys,
+        nonZeroInventoryItems: s.nonZeroInventoryItems,
+        hasUsers: s.hasUsers,
+        hasOrders: s.hasOrders,
+        isActive: s.dbName === activeDbName && s.collection === COLLECTION_NAME,
+      })),
+    });
+  } catch (e) {
+    res.status(503).json({ ok: false, error: sanitizeDbError(e) });
+  }
+});
+
+app.post("/api/admin/db-recover", auth, async (req, res) => {
+  if (!isCEO(req.user)) return res.status(403).json({ ok: false, error: "ceo_only" });
+  try {
+    await connectDB();
+    const sourceDb = String(req.body?.sourceDb || "").trim();
+    const sourceCollection = String(req.body?.sourceCollection || "").trim();
+    const sourceKey = String(req.body?.sourceKey || "").trim();
+    const targetLocation = String(req.body?.targetLocation || "").trim();
+
+    if (
+      !SAFE_IDENT_RE.test(sourceDb) ||
+      SYSTEM_DBS.has(sourceDb) ||
+      !SAFE_IDENT_RE.test(sourceCollection) ||
+      !SAFE_INV_KEY_RE.test(sourceKey) ||
+      !SAFE_LOC_RE.test(targetLocation)
+    ) {
+      return res.status(400).json({ ok: false, error: "invalid_recovery_params" });
+    }
+
+    const srcDoc = await client.db(sourceDb).collection(sourceCollection).findOne({ key: sourceKey });
+    if (!srcDoc || typeof srcDoc.value !== "string") {
+      return res.status(404).json({ ok: false, error: "source_not_found" });
+    }
+    const summary = summarizeInventoryValue(srcDoc.value);
+    if (summary.totalItems === 0) {
+      return res.status(400).json({ ok: false, error: "source_inventory_empty" });
+    }
+
+    const targetKey = \`boteh-inventory-items:\${targetLocation}\`;
+    await withKeyLock(targetKey, async () => {
+      const existing = await readValue(targetKey, null);
+      if (existing.exists && existing.value) {
+        const prevSummary = summarizeInventoryValue(existing.value);
+        if (prevSummary.nonZeroItems > 0) {
+          await writeValue(\`boteh-backup-inventory:\${targetLocation}\`, existing.value);
+        }
+      }
+      await writeValue(targetKey, srcDoc.value);
+    });
+
+    res.json({
+      ok: true,
+      targetKey,
+      restoredItems: summary.totalItems,
+      nonZeroItems: summary.nonZeroItems,
+      totalQuantity: summary.totalQuantity,
+    });
+  } catch (e) {
+    console.error("db-recover error:", sanitizeDbError(e));
+    res.status(503).json({ ok: false, error: "db_recover_failed" });
+  }
+});`
+  );
+
+  // Auto-backup non-zero inventory before overwriting with an all-zero list in PUT /api/storage/:key
+  serverCode = serverCode.replace(
+    `      const updatedAt = await writeValue(key, value);
+      return { updatedAt };`,
+    `      if (key.startsWith("boteh-inventory-items:")) {
+        const prevDoc = await readValue(key, null);
+        if (prevDoc.exists && prevDoc.value) {
+          const prevSum = summarizeInventoryValue(prevDoc.value);
+          const nextSum = summarizeInventoryValue(value);
+          if (prevSum.nonZeroItems > 0 && nextSum.nonZeroItems === 0) {
+            const locPart = key.slice("boteh-inventory-items:".length);
+            await writeValue(\`boteh-backup-inventory:\${locPart}\`, prevDoc.value);
+            console.warn(\`⚠️ Saved backup boteh-backup-inventory:\${locPart} (\${prevSum.nonZeroItems} non-zero items) before zero overwrite.\`);
+          }
+        }
+      }
+      const updatedAt = await writeValue(key, value);
+      return { updatedAt };`
+  );
+
+  // Return 503 db_unavailable on storage DB failures so frontend never mistakes DB errors for empty data
+  serverCode = serverCode.replace(
+    `    if (!doc.exists) return res.status(404).json({ ok: false, error: "not_found" });
+    res.json({ ok: true, key, value: doc.value, updatedAt: doc.updatedAt });
+  } catch {
+    res.status(500).json({ ok: false, error: "server_error" });
+  }`,
+    `    if (!doc.exists) return res.status(404).json({ ok: false, error: "not_found" });
+    res.json({ ok: true, key, value: doc.value, updatedAt: doc.updatedAt });
+  } catch (e) {
+    console.error("storage GET error:", sanitizeDbError(e));
+    res.status(503).json({ ok: false, error: "db_unavailable" });
+  }`
+  );
+  serverCode = serverCode.replace(
+    `    res.json({ ok: true, key, value, updatedAt: out.updatedAt });
+  } catch {
+    res.status(500).json({ ok: false, error: "server_error" });
+  }`,
+    `    res.json({ ok: true, key, value, updatedAt: out.updatedAt });
+  } catch (e) {
+    console.error("storage PUT error:", sanitizeDbError(e));
+    res.status(503).json({ ok: false, error: "db_unavailable" });
+  }`
+  );
+
+  // Add startup auto-retry, 0.0.0.0 binding & graceful shutdown for Liara container restarts
+  serverCode = serverCode.replace(
+    `connectDB()
+  .catch((e) => console.error("DB init failed:", e.message))
+  .finally(() => app.listen(PORT, () => console.log(\`🚀 boteh-backend \${VERSION} on \${PORT}\`)));`,
+    `process.on("unhandledRejection", (reason) => {
+  console.error("⚠️ Unhandled rejection:", sanitizeDbError(reason));
+});
+async function initDbWithRetry(attempt = 1) {
+  try {
+    await connectDB();
+  } catch (e) {
+    console.error(\`❌ DB init failed (attempt \${attempt}):\`, sanitizeDbError(e));
+    if (MONGODB_URI && attempt < 5) {
+      setTimeout(() => initDbWithRetry(attempt + 1), 4000 * attempt);
+    }
+  }
+}
+const srv = app.listen(PORT, "0.0.0.0", () => {
+  console.log(\`🚀 boteh-backend \${VERSION} on 0.0.0.0:\${PORT} (dbEnv=\${MONGO_ENV_VAR || "MISSING"}, targetDb=\${activeDbName})\`);
+  initDbWithRetry(1);
+});
+const shutdown = async () => {
+  try {
+    if (client) await client.close();
+  } catch {}
+  srv.close(() => process.exit(0));
+};
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);`
   );
 
   fs.writeFileSync(path.join(outBackendDir, "server.js"), serverCode, "utf8");
@@ -660,9 +1229,11 @@ if ("serviceWorker" in navigator) {
 fs.writeFileSync(path.join(outFrontendDistDir, "index.html"), builtHtml, "utf8");
 fs.writeFileSync(path.join(outFrontendDir, "index.source.html"), fs.readFileSync(path.resolve(__dirname, "src/App.tsx"), "utf8"), "utf8");
 
-// Generate clean self-healing sw.js (boteh-shell-v12.14)
-const swCode = `const CACHE_NAME = "boteh-shell-v12.14";
-const ASSETS = ["/", "/index.html", "/manifest.webmanifest"];
+// Generate Offline-First PWA sw.js (boteh-shell-v12.20)
+const swCode = `const CACHE_NAME = "boteh-shell-v12.20";
+const API_CACHE_NAME = "boteh-api-v12.20";
+const FONT_CACHE_NAME = "boteh-fonts-v1";
+const ASSETS = ["/", "/index.html", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-512.png"];
 
 self.addEventListener("install", (event) => {
   self.skipWaiting();
@@ -672,18 +1243,53 @@ self.addEventListener("install", (event) => {
 });
 
 self.addEventListener("activate", (event) => {
+  const keep = new Set([CACHE_NAME, API_CACHE_NAME, FONT_CACHE_NAME]);
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+      Promise.all(keys.filter((k) => !keep.has(k)).map((k) => caches.delete(k)))
     ).then(() => self.clients.claim())
   );
 });
 
 self.addEventListener("fetch", (event) => {
   const req = event.request;
-  if (req.method !== "GET" || req.url.includes("/api/") || req.url.includes("api.boutehapp.ir")) {
+  if (req.method !== "GET") return;
+  const url = new URL(req.url);
+
+  // CacheFirst for Google Fonts so Persian typography works seamlessly offline
+  if (url.hostname === "fonts.googleapis.com" || url.hostname === "fonts.gstatic.com") {
+    event.respondWith(
+      caches.open(FONT_CACHE_NAME).then((cache) =>
+        cache.match(req).then((hit) => {
+          if (hit) return hit;
+          return fetch(req).then((res) => {
+            if (res && res.ok) cache.put(req, res.clone()).catch(() => {});
+            return res;
+          }).catch(() => hit);
+        })
+      )
+    );
     return;
   }
+
+  // NetworkFirst with offline cache fallback for read-only API calls (cold-storage / weak Wi-Fi)
+  if (url.pathname.startsWith("/api/storage/") || url.pathname === "/api/orders") {
+    event.respondWith(
+      fetch(req)
+        .then((res) => {
+          if (res && res.ok) {
+            const copy = res.clone();
+            caches.open(API_CACHE_NAME).then((c) => c.put(req, copy)).catch(() => {});
+          }
+          return res;
+        })
+        .catch(() => caches.open(API_CACHE_NAME).then((c) => c.match(req)))
+    );
+    return;
+  }
+
+  if (url.pathname.startsWith("/api/")) return;
+
   // Network-first for HTML navigation so mobile users always get the freshest build
   if (req.mode === "navigate" || (req.headers.get("accept") || "").includes("text/html")) {
     event.respondWith(
@@ -698,7 +1304,13 @@ self.addEventListener("fetch", (event) => {
     return;
   }
   event.respondWith(
-    fetch(req).catch(() => caches.match(req))
+    caches.match(req).then((hit) => hit || fetch(req).then((res) => {
+      if (res && res.ok) {
+        const copy = res.clone();
+        caches.open(CACHE_NAME).then((c) => c.put(req, copy)).catch(() => {});
+      }
+      return res;
+    }).catch(() => hit))
   );
 });
 `;
@@ -707,18 +1319,20 @@ fs.writeFileSync(path.join(outFrontendDistDir, "sw.js"), swCode, "utf8");
 // Generate manifest.webmanifest
 const manifestJson = JSON.stringify(
   {
-    name: "بوته | مدیریت انبار و سفارش",
+    name: "بوته | مدیریت یکپارچه شعب",
     short_name: "بوته",
-    description: "سامانه مدیریت موجودی، سفارش‌های مرکزی و پیامک بوته",
+    description: "سامانه مدیریت انبار و سفارش مرکزی، منابع انسانی و حقوق، مالی و بستن صندوق شعب بوته",
     lang: "fa",
     dir: "rtl",
     start_url: "/",
+    scope: "/",
     display: "standalone",
     background_color: "#EAF6F3",
     theme_color: "#002D1E",
     icons: [
-      { src: "/icons/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any maskable" },
-      { src: "/icons/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any maskable" },
+      { src: "/icons/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
+      { src: "/icons/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
+      { src: "/icons/icon-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
     ],
   },
   null,
@@ -733,24 +1347,24 @@ if (fs.existsSync(logoPng)) {
 }
 
 /* =========================================================================
- * 3) Build Ready-to-Deploy Liara .zip Archives (Root-level entry files!)
+ * 3) Build Ready-to-Deploy Liara .zip Archives (Root-level entry files, ZERO dotfiles!)
  * ========================================================================= */
-const backendZipEntries = [
+const backendCoreEntries = [
   { name: "package.json", data: fs.readFileSync(path.join(outBackendDir, "package.json")) },
   { name: "server.js", data: fs.readFileSync(path.join(outBackendDir, "server.js")) },
 ];
+const backendZipEntries = [...backendCoreEntries];
 const pkgLockPath = path.join(outBackendDir, "package-lock.json");
 if (fs.existsSync(pkgLockPath)) {
   backendZipEntries.push({ name: "package-lock.json", data: fs.readFileSync(pkgLockPath) });
-}
-const envExPath = path.join(outBackendDir, ".env.example");
-if (fs.existsSync(envExPath)) {
-  backendZipEntries.push({ name: ".env.example", data: fs.readFileSync(envExPath) });
 }
 
 const backendZipBuf = buildZipBuffer(backendZipEntries);
 fs.writeFileSync(path.join(outZipDir, "boteh-backend.zip"), backendZipBuf);
 fs.writeFileSync(path.join(outZipDir, "boteh-backend-v13.6.zip"), backendZipBuf);
+
+const backendNoLockBuf = buildZipBuffer(backendCoreEntries);
+fs.writeFileSync(path.join(outZipDir, "boteh-backend-nolock.zip"), backendNoLockBuf);
 
 const frontendZipEntries = [
   { name: "index.html", data: fs.readFileSync(path.join(outFrontendDistDir, "index.html")) },
@@ -773,5 +1387,6 @@ fs.writeFileSync(path.join(outZipDir, "boteh-frontend-v12.13.zip"), frontendZipB
 console.log(
   `✅ Liara ZIPs generated:\n` +
     `   - public/deploy-zips/boteh-backend.zip (${(backendZipBuf.length / 1024).toFixed(1)} KB, entries: ${backendZipEntries.map((e) => e.name).join(", ")})\n` +
+    `   - public/deploy-zips/boteh-backend-nolock.zip (${(backendNoLockBuf.length / 1024).toFixed(1)} KB, entries: ${backendCoreEntries.map((e) => e.name).join(", ")})\n` +
     `   - public/deploy-zips/boteh-frontend.zip (${(frontendZipBuf.length / 1024).toFixed(1)} KB)`
 );
