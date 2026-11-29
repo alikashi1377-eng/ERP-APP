@@ -412,7 +412,7 @@ export function SettingsBrandPanel({
               <img
                 src={brandForm.logoDataUrl || defaultLogoUrl}
                 alt="لوگوی برند"
-                className="w-12 h-12 object-contain bg-white border border-[#DCE6D3] rounded-xl p-1 shrink-0"
+                className="boteh-logo-img w-12 h-12 object-contain bg-white border border-[#DCE6D3] rounded-xl p-1 shrink-0"
               />
               <div className="min-w-0">
                 <div className="text-xs font-semibold text-[#002D1E]">تصویر لوگو</div>

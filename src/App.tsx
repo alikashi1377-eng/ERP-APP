@@ -234,27 +234,64 @@ function ThemeStyleInjector({
           color: #F1F8F4 !important;
         }
         .boteh-dark .bg-white,
+        .boteh-dark .bg-white\\/60,
+        .boteh-dark .bg-white\\/70,
+        .boteh-dark .bg-white\\/80,
         .boteh-dark .bg-white\\/90,
-        .boteh-dark .bg-white\\/95 {
+        .boteh-dark .bg-white\\/95,
+        .boteh-dark .focus\\:bg-white:focus {
           background-color: #13201B !important;
           color: #F1F8F4 !important;
         }
         .boteh-dark .bg-\\[\\#F7FBF4\\],
+        .boteh-dark .bg-\\[\\#F7FBF4\\]\\/30,
+        .boteh-dark .bg-\\[\\#F7FBF4\\]\\/40,
+        .boteh-dark .bg-\\[\\#F7FBF4\\]\\/50,
         .boteh-dark .bg-\\[\\#F7FBF4\\]\\/60,
         .boteh-dark .bg-\\[\\#F7FBF4\\]\\/70,
         .boteh-dark .bg-gray-50,
         .boteh-dark .bg-gray-50\\/60,
+        .boteh-dark .bg-gray-50\\/70,
+        .boteh-dark .bg-gray-50\\/80,
         .boteh-dark .bg-gray-100 {
           background-color: #1A2B24 !important;
           color: #E2EFE8 !important;
         }
+        .boteh-dark .bg-gray-200,
+        .boteh-dark .bg-\\[\\#DCE6D3\\] {
+          background-color: #263C33 !important;
+        }
         .boteh-dark .hover\\:bg-white:hover,
+        .boteh-dark .hover\\:bg-white\\/60:hover,
         .boteh-dark .hover\\:bg-\\[\\#F7FBF4\\]:hover,
+        .boteh-dark .hover\\:bg-\\[\\#F7FBF4\\]\\/50:hover,
         .boteh-dark .hover\\:bg-\\[\\#F7FBF4\\]\\/60:hover,
+        .boteh-dark .hover\\:bg-\\[\\#F7FBF4\\]\\/70:hover,
         .boteh-dark .hover\\:bg-\\[\\#EAF6F3\\]:hover,
-        .boteh-dark .hover\\:bg-gray-50:hover,
-        .boteh-dark .hover\\:bg-orange-100:hover {
+        .boteh-dark .hover\\:bg-\\[\\#EAF6F3\\]\\/60:hover,
+        .boteh-dark .hover\\:bg-gray-50:hover {
           background-color: #22382F !important;
+        }
+        .boteh-dark .hover\\:bg-emerald-50:hover,
+        .boteh-dark .hover\\:bg-emerald-50\\/70:hover {
+          background-color: #173B29 !important;
+        }
+        .boteh-dark .hover\\:bg-red-50:hover,
+        .boteh-dark .hover\\:bg-red-100:hover {
+          background-color: #411B21 !important;
+        }
+        .boteh-dark .hover\\:bg-orange-100:hover {
+          background-color: #3D2B14 !important;
+        }
+        .boteh-dark .hover\\:bg-\\[\\#002D1E\\]:hover {
+          background-color: ${theme.id === "boteh" ? "#277A4D" : theme.accent} !important;
+          color: #FFFFFF !important;
+        }
+        .boteh-dark .hover\\:border-\\[\\#002D1E\\]:hover {
+          border-color: #52C478 !important;
+        }
+        .boteh-dark .hover\\:border-\\[\\#3F7D4C\\]:hover {
+          border-color: #6FD68E !important;
         }
         .boteh-dark .border-\\[\\#DCE6D3\\],
         .boteh-dark .border-\\[\\#DCE6D3\\]\\/80,
@@ -272,10 +309,16 @@ function ThemeStyleInjector({
         .boteh-dark .text-\\[\\#002D1E\\] {
           color: #F2FAF6 !important;
         }
+        .boteh-dark .hover\\:text-\\[\\#002D1E\\]:hover {
+          color: #FFFFFF !important;
+        }
         .boteh-dark .text-\\[\\#445140\\],
         .boteh-dark .text-gray-700,
         .boteh-dark .text-gray-600 {
           color: #C8DDD2 !important;
+        }
+        .boteh-dark .hover\\:text-gray-700:hover {
+          color: #F2FAF6 !important;
         }
         .boteh-dark .text-\\[\\#6E7D66\\],
         .boteh-dark .text-gray-500,
@@ -284,6 +327,9 @@ function ThemeStyleInjector({
         }
         .boteh-dark .text-\\[\\#3F7D4C\\] {
           color: #6FD68E !important;
+        }
+        .boteh-dark .hover\\:text-white:hover {
+          color: #FFFFFF !important;
         }
         .boteh-dark .bg-\\[\\#002D1E\\] {
           background-color: ${theme.id === "boteh" ? "#277A4D" : theme.accent} !important;
@@ -323,6 +369,9 @@ function ThemeStyleInjector({
         .boteh-dark .bg-orange-50\\/70,
         .boteh-dark .bg-amber-50,
         .boteh-dark .bg-amber-50\\/35,
+        .boteh-dark .bg-amber-50\\/50,
+        .boteh-dark .bg-amber-50\\/60,
+        .boteh-dark .bg-amber-50\\/70,
         .boteh-dark .bg-amber-100,
         .boteh-dark .bg-\\[\\#FFFBEB\\],
         .boteh-dark input.bg-orange-50 {
@@ -346,6 +395,7 @@ function ThemeStyleInjector({
         .boteh-dark .text-orange-700,
         .boteh-dark .text-orange-800,
         .boteh-dark .text-orange-900,
+        .boteh-dark .text-amber-600,
         .boteh-dark .text-amber-700,
         .boteh-dark .text-amber-800,
         .boteh-dark .text-amber-900,
@@ -355,7 +405,10 @@ function ThemeStyleInjector({
         .boteh-dark .bg-green-50,
         .boteh-dark .bg-emerald-50,
         .boteh-dark .bg-emerald-50\\/40,
-        .boteh-dark .bg-emerald-50\\/60 {
+        .boteh-dark .bg-emerald-50\\/50,
+        .boteh-dark .bg-emerald-50\\/60,
+        .boteh-dark .bg-emerald-50\\/70,
+        .boteh-dark .bg-emerald-100 {
           background-color: #10291D !important;
           color: #A7F3D0 !important;
           border-color: #235A3E !important;
@@ -369,11 +422,13 @@ function ThemeStyleInjector({
         .boteh-dark .text-green-800,
         .boteh-dark .text-emerald-700,
         .boteh-dark .text-emerald-800,
-        .boteh-dark .text-emerald-900 {
+        .boteh-dark .text-emerald-900,
+        .boteh-dark .text-emerald-950 {
           color: #6EE7B7 !important;
         }
         .boteh-dark .bg-red-50,
         .boteh-dark .bg-red-50\\/50,
+        .boteh-dark .bg-red-50\\/60,
         .boteh-dark .bg-red-50\\/70 {
           background-color: #2D1418 !important;
           color: #FECACA !important;
@@ -383,9 +438,12 @@ function ThemeStyleInjector({
         .boteh-dark .border-red-300 {
           border-color: #7A2B36 !important;
         }
+        .boteh-dark .text-red-500,
         .boteh-dark .text-red-600,
         .boteh-dark .text-red-700,
-        .boteh-dark .text-red-800 {
+        .boteh-dark .text-red-800,
+        .boteh-dark .text-red-900,
+        .boteh-dark .hover\\:text-red-600:hover {
           color: #FCA5A5 !important;
         }
         .boteh-dark .bg-blue-50,
@@ -395,8 +453,14 @@ function ThemeStyleInjector({
           border-color: #264B73 !important;
         }
         .boteh-dark .text-blue-700,
-        .boteh-dark .text-blue-800 {
+        .boteh-dark .text-blue-800,
+        .boteh-dark .text-blue-900 {
           color: #93C5FD !important;
+        }
+        .boteh-dark img.boteh-logo-img {
+          background-color: #FFFFFF !important;
+          border: 1px solid #355246 !important;
+          padding: 2px !important;
         }
         .boteh-dark [role="dialog"] {
           background-color: #162620 !important;
@@ -602,6 +666,30 @@ const apiAdminDbRecover = (payload: {
   targetLocation: string;
 }) =>
   api("/api/admin/db-recover", {
+    method: "POST",
+    headers: authHeaders(J),
+    body: JSON.stringify(payload),
+  });
+const apiAdminDbExport = () =>
+  api("/api/admin/db-export", { headers: authHeaders() });
+const apiAdminDbImport = (backup: unknown) =>
+  api("/api/admin/db-import", {
+    method: "POST",
+    headers: authHeaders(J),
+    body: JSON.stringify({ backup }),
+  });
+const apiAdminMongoPreview = (mongoUri: string) =>
+  api("/api/admin/mongo-preview", {
+    method: "POST",
+    headers: authHeaders(J),
+    body: JSON.stringify({ mongoUri }),
+  });
+const apiAdminMongoImport = (payload: {
+  mongoUri: string;
+  sourceDb: string;
+  sourceCollection: string;
+}) =>
+  api("/api/admin/mongo-import", {
     method: "POST",
     headers: authHeaders(J),
     body: JSON.stringify(payload),
@@ -1901,7 +1989,7 @@ function Login({
           <img
             src={activeLogo}
             alt={`لوگوی ${activeBrandName}`}
-            className="w-20 h-20 mx-auto object-contain mb-2 drop-shadow-sm rounded-2xl"
+            className="boteh-logo-img w-20 h-20 mx-auto object-contain mb-2 drop-shadow-sm rounded-2xl"
           />
           <div className="text-4xl text-[#002D1E]" style={{ fontFamily: "Lalezar" }}>
             {activeBrandName}
@@ -5327,7 +5415,7 @@ function Orders({
                   <img
                     src={logoUrl || LOGO_URL}
                     alt={brandName}
-                    className="w-9 h-9 object-contain rounded-lg"
+                    className="boteh-logo-img w-9 h-9 object-contain rounded-lg"
                   />
                   <div>
                     <div className="font-bold text-sm text-[#002D1E]">
@@ -6229,17 +6317,17 @@ function LiaraExportPanel() {
           <div className="bg-white/10 border border-white/20 rounded-xl p-3.5 flex flex-col justify-between gap-3">
             <div>
               <div className="font-bold text-xs text-[#86EFAC] mb-1">
-                ۱. فایل ZIP بک‌اند (Node.js — نسخه v13.10 + عیب‌یابی و بازیابی هوشمند دیتابیس)
+                ۱. فایل ZIP بک‌اند (Node.js — نسخه v13.11 + مالی، منابع انسانی و بازیابی هوشمند دیتابیس)
               </div>
               <div className="text-[11px] text-[#EAF6F3]/90 leading-5">
                 شامل فقط <span className="font-mono">package.json</span>،{" "}
                 <span className="font-mono">package-lock.json</span> (نسخهٔ سراسری v2 سازگار با تمام نسخه‌های Node لیارا) و{" "}
-                <span className="font-mono">server.js</span> با انتخاب خودکار دیتابیس دارای موجودی و ابزار بازیابی موجودی انبار.
+                <span className="font-mono">server.js</span> با دسترسی‌های پیشرفته مالی، حقوق و دستمزد، پیامک چندبخشی و حفظ کامل دیتابیس قبلی.
               </div>
             </div>
             <div className="flex flex-col gap-1.5">
               <a
-                href="/api/liara/zip/boteh-backend.zip?v=13.10"
+                href="/api/liara/zip/boteh-backend.zip?v=13.11"
                 download="boteh-backend.zip"
                 className="w-full inline-flex items-center justify-center gap-2 bg-[#3F7D4C] hover:bg-[#356B40] text-white font-semibold rounded-xl py-2.5 px-3 text-xs transition"
               >
@@ -6247,7 +6335,7 @@ function LiaraExportPanel() {
                 دانلود ZIP بک‌اند (boteh-backend.zip)
               </a>
               <a
-                href="/api/liara/zip/boteh-backend-nolock.zip?v=13.10"
+                href="/api/liara/zip/boteh-backend-nolock.zip?v=13.11"
                 download="boteh-backend-nolock.zip"
                 className="w-full inline-flex items-center justify-center gap-1.5 bg-white/10 hover:bg-white/20 text-[#DCE6D3] border border-white/20 font-medium rounded-xl py-1.5 px-3 text-[11px] transition"
               >
@@ -6260,7 +6348,7 @@ function LiaraExportPanel() {
           <div className="bg-white/10 border border-white/20 rounded-xl p-3.5 flex flex-col justify-between gap-3">
             <div>
               <div className="font-bold text-xs text-[#86EFAC] mb-1">
-                ۲. فایل ZIP فرانت‌اند (Static — نسخه v12.20 بدون CDN)
+                ۲. فایل ZIP فرانت‌اند (Static — نسخه v12.21 بدون CDN)
               </div>
               <div className="text-[11px] text-[#EAF6F3]/90 leading-5">
                 شامل <span className="font-mono">index.html</span> (کامپایل‌شده و مستقل از CDN)،{" "}
@@ -6269,7 +6357,7 @@ function LiaraExportPanel() {
               </div>
             </div>
             <a
-              href="/api/liara/zip/boteh-frontend.zip?v=12.20"
+              href="/api/liara/zip/boteh-frontend.zip?v=12.21"
               download="boteh-frontend.zip"
               className="w-full inline-flex items-center justify-center gap-2 bg-white text-[#002D1E] hover:bg-[#EAF6F3] font-semibold rounded-xl py-2.5 px-3 text-xs transition"
             >
@@ -6307,8 +6395,8 @@ function LiaraExportPanel() {
 
         <div className="flex gap-1.5 flex-wrap">
           {[
-            ["server.js", "بک‌اند: server.js (v13.10)"],
-            ["index.html", "فرانت بیلدشده (بدون CDN): index.html (v12.20)"],
+            ["server.js", "بک‌اند: server.js (v13.11)"],
+            ["index.html", "فرانت بیلدشده (بدون CDN): index.html (v12.21)"],
             ["index.source.html", "سورس فرانت: src/index.source.html"],
             ["sw.js", "سرویس‌ورکر: sw.js"],
             ["package.json", "بک‌اند: package.json"],
@@ -7090,20 +7178,20 @@ export default function App() {
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="opacity-85">دانلود مستقیم ZIP استقرار لیارا:</span>
                 <a
-                  href="/api/liara/zip/boteh-backend.zip?v=13.10"
+                  href="/api/liara/zip/boteh-backend.zip?v=13.11"
                   download="boteh-backend.zip"
                   className="inline-flex items-center gap-1 bg-[#3F7D4C] hover:bg-[#356B40] text-white font-semibold px-2.5 py-0.5 rounded"
                 >
                   <Download size={11} />
-                  ZIP بک‌اند (v13.10)
+                  ZIP بک‌اند (v13.11)
                 </a>
                 <a
-                  href="/api/liara/zip/boteh-frontend.zip?v=12.20"
+                  href="/api/liara/zip/boteh-frontend.zip?v=12.21"
                   download="boteh-frontend.zip"
                   className="inline-flex items-center gap-1 bg-white text-[#002D1E] hover:bg-[#EAF6F3] font-semibold px-2.5 py-0.5 rounded"
                 >
                   <Download size={11} />
-                  ZIP فرانت (v12.20)
+                  ZIP فرانت (v12.21)
                 </a>
               </div>
               <div className="flex flex-wrap items-center gap-1">
@@ -7207,7 +7295,7 @@ export default function App() {
             <img
               src={activeLogoUrl}
               alt={`لوگوی ${brandConfig.brandName || "بوته"}`}
-              className="w-8 h-8 sm:w-9 sm:h-9 object-contain rounded-lg"
+              className="boteh-logo-img w-8 h-8 sm:w-9 sm:h-9 object-contain rounded-lg"
             />
             <button
               onClick={logout}
@@ -7559,6 +7647,10 @@ export default function App() {
                     locationsMap={activeLocationsMap}
                     fetchDiagnostics={apiAdminDbDiagnostics}
                     recoverInventory={apiAdminDbRecover}
+                    exportFullBackup={apiAdminDbExport}
+                    importFullBackup={apiAdminDbImport}
+                    previewMongoMigration={apiAdminMongoPreview}
+                    importFromMongo={apiAdminMongoImport}
                     onClearBrowserCache={clearLocalInventoryCache}
                     onRecovered={load}
                   />

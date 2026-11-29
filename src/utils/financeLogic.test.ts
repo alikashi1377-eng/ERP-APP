@@ -195,8 +195,116 @@ test("computeBranchVarianceAnalysis computes gross profit, fixed expenses, net p
   assert.equal(report.anomalyLevel, "alert");
 });
 
-test("RBAC filterFinanceForRole and mergeFinanceWriteForRole enforce strict cashier and branch boundaries", () => {
+test("createDefaultFinanceState starts clean with zero demo records", () => {
   const def = createDefaultFinanceState();
+  assert.deepEqual(def.closings, []);
+  assert.deepEqual(def.invoices, []);
+  assert.deepEqual(def.checks, []);
+  assert.deepEqual(def.fixedExpenses, []);
+  assert.equal(def.targetCogsPercent, 34);
+  assert.equal(def.maxWastePercent, 3);
+});
+
+test("RBAC filterFinanceForRole and mergeFinanceWriteForRole enforce strict cashier and branch boundaries", () => {
+  const def = {
+    ...createDefaultFinanceState(),
+    closings: [
+      {
+        id: "close-test-1",
+        dateIso: "2026-11-25",
+        dateLabel: "۱۴۰۵/۰۹/۰۴",
+        location: "branch1",
+        posSales: 20000000,
+        cardToCardSales: 0,
+        cashSales: 4000000,
+        onlineSales: 6000000,
+        pettyCash: 500000,
+        expectedTotal: 30000000,
+        recordedBy: "صندوقدار",
+        createdAtMs: 1000,
+        locked: false,
+      },
+      {
+        id: "close-test-2",
+        dateIso: "2026-11-24",
+        dateLabel: "۱۴۰۵/۰۹/۰۳",
+        location: "branch1",
+        posSales: 18000000,
+        cardToCardSales: 0,
+        cashSales: 3000000,
+        onlineSales: 4000000,
+        pettyCash: 200000,
+        expectedTotal: 25000000,
+        recordedBy: "سرپرست",
+        createdAtMs: 900,
+        locked: true,
+      },
+      {
+        id: "close-test-3",
+        dateIso: "2026-11-23",
+        dateLabel: "۱۴۰۵/۰۹/۰۲",
+        location: "central",
+        posSales: 12000000,
+        cardToCardSales: 0,
+        cashSales: 2000000,
+        onlineSales: 1000000,
+        pettyCash: 100000,
+        expectedTotal: 15000000,
+        recordedBy: "مرکزی",
+        createdAtMs: 800,
+        locked: true,
+      },
+    ],
+    invoices: [
+      {
+        id: "inv-test-1",
+        supplierName: "تأمین‌کننده الف",
+        category: "لبنیات و شیر" as const,
+        dateLabel: "۱۴۰۵/۰۹/۰۳",
+        totalAmount: 10000000,
+        paidAmount: 4000000,
+        location: "branch1",
+        recordedBy: "مدیر",
+        createdAtMs: 1000,
+      },
+      {
+        id: "inv-test-2",
+        supplierName: "تأمین‌کننده ب",
+        category: "میوه و صیفی" as const,
+        dateLabel: "۱۴۰۵/۰۹/۰۲",
+        totalAmount: 8000000,
+        paidAmount: 8000000,
+        location: "central",
+        recordedBy: "مدیر",
+        createdAtMs: 900,
+      },
+    ],
+    checks: [
+      {
+        id: "chk-test-1",
+        type: "payable" as const,
+        payee: "تأمین‌کننده الف",
+        bankName: "بانک ملت",
+        checkNumber: "1001",
+        location: "branch1",
+        amount: 6000000,
+        dueDateIso: "2026-12-01",
+        dueDateLabel: "۱۴۰۵/۰۹/۱۰",
+        status: "pending" as const,
+        createdAtMs: 1000,
+      },
+    ],
+    fixedExpenses: [
+      {
+        id: "fx-test-1",
+        title: "اجاره شعبه ۱",
+        category: "اجاره" as const,
+        amount: 30000000,
+        location: "branch1",
+        paidThisMonth: true,
+      },
+    ],
+  };
 
   // Cashier permissions & read filtering
   const cashierPerms = getFinancePermissions("cashier");
@@ -236,7 +344,7 @@ test("RBAC filterFinanceForRole and mergeFinanceWriteForRole enforce strict cash
   );
   assert.equal(accWrite.allowed, true);
   assert.equal(accWrite.merged!.targetCogsPercent, def.targetCogsPercent);
-  assert.ok(accWrite.merged!.closings.some((c) => c.id === "close-seed-2"));
+  assert.ok(accWrite.merged!.closings.some((c) => c.id === "close-test-2"));
 
   // Staff is completely blocked by default
   const staffWrite = mergeFinanceWriteForRole(def, def, "staff", "branch1");

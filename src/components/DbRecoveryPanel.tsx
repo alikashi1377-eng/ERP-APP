@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Database,
   RefreshCw,
@@ -9,8 +9,16 @@ import {
   Lock,
   Unlock,
   ShieldAlert,
+  Download,
+  Upload,
+  ArrowRightLeft,
 } from "lucide-react";
 import { SettingsAccordion } from "./SettingsAccordion";
+import {
+  BackupSummary,
+  BotehBackupPayload,
+  parseAndValidateBackupPayload,
+} from "../utils/dbBackup";
 
 export interface InventoryKeyDiagnostic {
   key: string;
@@ -57,6 +65,41 @@ interface DbRecoveryPanelProps {
     sourceKey: string;
     targetLocation: string;
   }) => Promise<{ ok: boolean; restoredItems?: number; nonZeroItems?: number; error?: string }>;
+  exportFullBackup: () => Promise<{ ok: boolean; backup?: BotehBackupPayload; error?: string }>;
+  importFullBackup: (backup: unknown) => Promise<{
+    ok: boolean;
+    dbName?: string;
+    importedCount?: number;
+    summary?: BackupSummary;
+    error?: string;
+  }>;
+  previewMongoMigration: (mongoUri: string) => Promise<{
+    ok: boolean;
+    recommendedDb?: string;
+    databases?: Array<{
+      dbName: string;
+      collection: string;
+      docsCount: number;
+      ordersCount: number;
+      nonZeroInventoryItems: number;
+      hasUsers: boolean;
+      hasOrders: boolean;
+      isRecommended?: boolean;
+    }>;
+    error?: string;
+  }>;
+  importFromMongo: (payload: {
+    mongoUri: string;
+    sourceDb: string;
+    sourceCollection: string;
+  }) => Promise<{
+    ok: boolean;
+    sourceDb?: string;
+    targetDb?: string;
+    importedCount?: number;
+    summary?: BackupSummary;
+    error?: string;
+  }>;
   onClearBrowserCache: () => Promise<void>;
   onRecovered?: () => Promise<void>;
 }
@@ -92,6 +135,10 @@ export function DbRecoveryPanel({
   locationsMap,
   fetchDiagnostics,
   recoverInventory,
+  exportFullBackup,
+  importFullBackup,
+  previewMongoMigration,
+  importFromMongo,
   onClearBrowserCache,
   onRecovered,
 }: DbRecoveryPanelProps) {
@@ -110,6 +157,30 @@ export function DbRecoveryPanel({
   } | null>(null);
   const [confirmCacheClear, setConfirmCacheClear] = useState(false);
   const [clearingCache, setClearingCache] = useState(false);
+  const [exportingBackup, setExportingBackup] = useState(false);
+  const [importingBackup, setImportingBackup] = useState(false);
+  const [pendingJsonImport, setPendingJsonImport] = useState<{
+    fileName: string;
+    raw: unknown;
+    summary: BackupSummary;
+  } | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [mongoUriInput, setMongoUriInput] = useState("");
+  const [scanningMongo, setScanningMongo] = useState(false);
+  const [migratingMongo, setMigratingMongo] = useState(false);
+  const [mongoPreviewDbs, setMongoPreviewDbs] = useState<
+    Array<{
+      dbName: string;
+      collection: string;
+      docsCount: number;
+      ordersCount: number;
+      nonZeroInventoryItems: number;
+      hasUsers: boolean;
+      hasOrders: boolean;
+      isRecommended?: boolean;
+    }>
+  >([]);
+  const [selectedMongoSource, setSelectedMongoSource] = useState("");
 
   const loadDiagnostics = useCallback(async () => {
     setLoading(true);
@@ -185,6 +256,164 @@ export function DbRecoveryPanel({
     }
   };
 
+  const handleDownloadFullBackup = async () => {
+    setExportingBackup(true);
+    setError("");
+    setStatusMsg("");
+    try {
+      const res = await exportFullBackup();
+      if (!res?.ok || !res.backup) {
+        setError(res?.error || "دریافت بکاپ کامل دیتابیس ناموفق بود.");
+        return;
+      }
+      const jsonText = JSON.stringify(res.backup, null, 2);
+      const blob = new Blob([jsonText], { type: "application/json;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-");
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `boteh-full-backup-${res.backup.dbName || "boteh"}-${stamp}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setStatusMsg(
+        `بکاپ کامل دیتابیس (${res.backup.docsCount} سند شامل کاربران، سفارش‌ها، انبار، مالی و منابع انسانی) دانلود شد.`
+      );
+    } catch (e: any) {
+      setError(e?.message || "خطا در دانلود بکاپ کامل دیتابیس.");
+    } finally {
+      setExportingBackup(false);
+    }
+  };
+
+  const handleBackupFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setError("");
+    setStatusMsg("");
+    try {
+      const text = await file.text();
+      const parsedJson = JSON.parse(text);
+      const validated = parseAndValidateBackupPayload(parsedJson);
+      if (validated.ok === false) {
+        setError(`فایل بکاپ معتبر نیست (${validated.error}).`);
+        return;
+      }
+      setPendingJsonImport({
+        fileName: file.name,
+        raw: parsedJson,
+        summary: validated.summary,
+      });
+    } catch {
+      setError("خواندن فایل JSON ناموفق بود. مطمئن شوید فایل سالم است.");
+    }
+  };
+
+  const executeJsonImport = async () => {
+    if (!pendingJsonImport || !unlocked) return;
+    setImportingBackup(true);
+    setError("");
+    setStatusMsg("");
+    try {
+      const res = await importFullBackup(pendingJsonImport.raw);
+      if (res?.ok) {
+        setStatusMsg(
+          `بکاپ با موفقیت روی دیتابیس «${res.dbName || "boteh"}» بازیابی شد (${res.importedCount ?? 0} سند).`
+        );
+        setPendingJsonImport(null);
+        setUnlocked(false);
+        await loadDiagnostics();
+        if (onRecovered) await onRecovered();
+      } else {
+        setError(res?.error || "بازیابی فایل بکاپ انجام نشد.");
+      }
+    } catch (e: any) {
+      setError(e?.message || "خطا هنگام ایمپورت بکاپ دیتابیس.");
+    } finally {
+      setImportingBackup(false);
+    }
+  };
+
+  const translateMigrationError = (code?: string) => {
+    switch (code) {
+      case "blocked_private_or_local_host":
+        return "آدرس‌های داخلی یا لوکال مجاز نیستند؛ فقط آدرس شبکه عمومی لیارا را وارد کنید.";
+      case "invalid_mongo_uri_scheme":
+        return "آدرس اتصال باید با mongodb:// یا mongodb+srv:// شروع شود.";
+      case "empty_mongo_uri":
+      case "missing_mongo_host":
+        return "آدرس اتصال MongoDB معتبر نیست.";
+      case "invalid_source_db":
+        return "نام دیتابیس انتخاب‌شده نامعتبر است.";
+      default:
+        return code || "خطای ارتباط با دیتابیس مبدا.";
+    }
+  };
+
+  const handlePreviewMongo = async () => {
+    if (!unlocked || !mongoUriInput.trim()) return;
+    setScanningMongo(true);
+    setError("");
+    setStatusMsg("");
+    setMongoPreviewDbs([]);
+    try {
+      const res = await previewMongoMigration(mongoUriInput.trim());
+      if (!res?.ok || !Array.isArray(res.databases)) {
+        setError(translateMigrationError(res?.error) || "اتصال به MongoDB مبدا برقرار نشد.");
+        return;
+      }
+      if (!res.databases.length) {
+        setError("دیتابیسی با سند فعال در MongoDB مبدا پیدا نشد.");
+        return;
+      }
+      setMongoPreviewDbs(res.databases);
+      const rec =
+        res.databases.find((d) => d.isRecommended) ||
+        res.databases.find((d) => d.nonZeroInventoryItems > 0) ||
+        res.databases[0];
+      if (rec) setSelectedMongoSource(`${rec.dbName}|${rec.collection}`);
+    } catch (e: any) {
+      setError(translateMigrationError(e?.message));
+    } finally {
+      setScanningMongo(false);
+    }
+  };
+
+  const handleExecuteMongoMigration = async () => {
+    if (!unlocked || !mongoUriInput.trim() || !selectedMongoSource) return;
+    const [sourceDb, sourceCollection] = selectedMongoSource.split("|");
+    if (!sourceDb || !sourceCollection) return;
+    setMigratingMongo(true);
+    setError("");
+    setStatusMsg("");
+    try {
+      const res = await importFromMongo({
+        mongoUri: mongoUriInput.trim(),
+        sourceDb,
+        sourceCollection,
+      });
+      if (res?.ok) {
+        setStatusMsg(
+          `مهاجرت کامل از MongoDB («${res.sourceDb}») به «${res.targetDb || "boteh"}» انجام شد (${res.importedCount ?? 0} سند شامل کاربران، سفارش‌ها، انبار، مالی و منابع انسانی).`
+        );
+        setMongoUriInput("");
+        setMongoPreviewDbs([]);
+        setSelectedMongoSource("");
+        setUnlocked(false);
+        await loadDiagnostics();
+        if (onRecovered) await onRecovered();
+      } else {
+        setError(translateMigrationError(res?.error) || "انتقال داده از MongoDB انجام نشد.");
+      }
+    } catch (e: any) {
+      setError(translateMigrationError(e?.message));
+    } finally {
+      setMigratingMongo(false);
+    }
+  };
+
   const recoverableSources: RecoverableSource[] = [];
   if (data) {
     for (const k of data.inventoryKeys || []) {
@@ -251,6 +480,7 @@ export function DbRecoveryPanel({
         if (!isOpen) {
           setUnlocked(false);
           setPendingRestore(null);
+          setPendingJsonImport(null);
           setConfirmCacheClear(false);
         }
       }}
@@ -285,6 +515,7 @@ export function DbRecoveryPanel({
               setUnlocked(next);
               if (!next) {
                 setPendingRestore(null);
+                setPendingJsonImport(null);
                 setConfirmCacheClear(false);
               }
             }}
@@ -322,9 +553,20 @@ export function DbRecoveryPanel({
               <div className="font-mono font-bold text-[#002D1E] mt-0.5 truncate tabular-nums">
                 {data.dbName}
               </div>
+              {data.storageMode && (
+                <div className="text-[10px] text-[#3F7D4C] font-semibold mt-0.5">
+                  {data.storageMode === "postgresql"
+                    ? "PostgreSQL"
+                    : data.storageMode === "mongodb"
+                      ? "MongoDB"
+                      : "پیش‌نمایش لوکال"}
+                </div>
+              )}
             </div>
             <div className="rounded-xl bg-[#F7FBF4] border border-[#DCE6D3] p-2.5">
-              <div className="text-[10px] text-[#6E7D66]">کالکشن</div>
+              <div className="text-[10px] text-[#6E7D66]">
+                {data.storageMode === "postgresql" ? "جدول" : "کالکشن"}
+              </div>
               <div className="font-mono font-bold text-[#002D1E] mt-0.5 truncate">
                 {data.collection}
               </div>
@@ -517,6 +759,175 @@ export function DbRecoveryPanel({
           )}
         </div>
       )}
+
+      {/* پشتیبان‌گیری و بازیابی کامل دیتابیس (JSON) */}
+      <div className="pt-2 border-t border-[#DCE6D3] space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="space-y-0.5">
+            <div className="text-xs font-semibold text-[#002D1E]">
+              پشتیبان‌گیری و بازیابی کامل دیتابیس (JSON)
+            </div>
+            <div className="text-[11px] text-[#6E7D66]">
+              خروجی کامل شامل کاربران، رمزها، سفارش‌ها، انبار شعب، مالی، منابع انسانی و تنظیمات پیامک است.
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            <button
+              type="button"
+              disabled={exportingBackup}
+              onClick={handleDownloadFullBackup}
+              className="flex-1 sm:flex-none px-3.5 py-2.5 rounded-xl border border-[#DCE6D3] bg-[#F7FBF4] hover:bg-[#EAF6F3] text-[#002D1E] text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-50"
+            >
+              <Download size={13} />
+              <span>{exportingBackup ? "در حال آماده‌سازی…" : "دانلود بکاپ کامل (JSON)"}</span>
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="application/json,.json"
+              aria-label="انتخاب فایل بکاپ JSON برای بازیابی"
+              className="hidden"
+              onChange={handleBackupFileSelected}
+            />
+            <button
+              type="button"
+              disabled={!unlocked || importingBackup}
+              onClick={() => fileInputRef.current?.click()}
+              className="flex-1 sm:flex-none px-3.5 py-2.5 rounded-xl bg-[#002D1E] hover:opacity-95 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-40"
+            >
+              <Upload size={13} />
+              <span>بازیابی از فایل بکاپ</span>
+            </button>
+          </div>
+        </div>
+
+        {pendingJsonImport && unlocked && (
+          <div className="rounded-xl bg-amber-50 border border-amber-300 p-3 space-y-2.5 text-xs">
+            <div className="flex items-start gap-2 text-amber-950 leading-5">
+              <ShieldAlert size={15} className="shrink-0 text-amber-700 mt-0.5" />
+              <div className="space-y-1">
+                <div>
+                  فایل <b className="font-mono">{pendingJsonImport.fileName}</b> آماده بازیابی است و مقادیر فعلی دیتابیس با اسناد این فایل جایگزین می‌شوند:
+                </div>
+                <div className="text-[11px] text-amber-900 tabular-nums">
+                  {pendingJsonImport.summary.docsCount} سند · {pendingJsonImport.summary.usersCount} کاربر · {pendingJsonImport.summary.ordersCount} سفارش · {pendingJsonImport.summary.nonZeroInventoryItems} قلم انبار غیرصفر
+                  {pendingJsonImport.summary.hasFinance ? " · مالی" : ""}
+                  {pendingJsonImport.summary.hasHr ? " · منابع انسانی" : ""}
+                </div>
+              </div>
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={importingBackup}
+                onClick={executeJsonImport}
+                className="flex-1 bg-amber-700 text-white rounded-xl py-2 text-xs font-semibold disabled:opacity-50"
+              >
+                {importingBackup ? "در حال بازیابی…" : "تأیید و بازیابی کامل دیتابیس"}
+              </button>
+              <button
+                type="button"
+                disabled={importingBackup}
+                onClick={() => setPendingJsonImport(null)}
+                className="px-4 bg-white border border-[#DCE6D3] text-[#445140] rounded-xl py-2 text-xs font-medium"
+              >
+                انصراف
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* مهاجرت مستقیم از MongoDB قبلی (لیارا) به دیتابیس فعلی */}
+      <div className="pt-2 border-t border-[#DCE6D3] space-y-2.5">
+        <div className="space-y-0.5">
+          <div className="text-xs font-semibold text-[#002D1E]">
+            انتقال مستقیم از MongoDB قبلی (لیارا) به دیتابیس فعلی
+          </div>
+          <div className="text-[11px] text-[#6E7D66]">
+            اگر شبکه عمومی MongoDB لیارا را موقت باز کرده‌اید، لینک اتصال (mongodb://...) را اینجا بزنید تا بدون نیاز به دستور ترمینال همهٔ داده‌ها یکجا به PostgreSQL منتقل شوند.
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="password"
+            dir="ltr"
+            disabled={!unlocked || migratingMongo}
+            value={mongoUriInput}
+            onChange={(e) => setMongoUriInput(e.target.value)}
+            placeholder="mongodb://root:...@elbrus.liara.cloud:31963/..."
+            aria-label="آدرس اتصال MongoDB مبدا برای انتقال"
+            className="flex-1 min-w-[220px] rounded-xl border border-[#DCE6D3] bg-white px-3 py-2 text-xs font-mono disabled:opacity-40"
+          />
+          <button
+            type="button"
+            disabled={!unlocked || !mongoUriInput.trim() || scanningMongo || migratingMongo}
+            onClick={handlePreviewMongo}
+            className="w-full sm:w-auto px-3.5 py-2 rounded-xl border border-[#DCE6D3] bg-[#F7FBF4] hover:bg-[#EAF6F3] text-[#002D1E] text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-40"
+          >
+            <ArrowRightLeft size={13} />
+            <span>{scanningMongo ? "در حال بررسی…" : "اسکن دیتابیس لیارا"}</span>
+          </button>
+        </div>
+
+        {mongoPreviewDbs.length > 0 && unlocked && (
+          <div className="rounded-xl bg-amber-50 border border-amber-300 p-3 space-y-2.5 text-xs">
+            <div className="font-semibold text-amber-950">
+              دیتابیس‌های یافت‌شده در MongoDB مبدا:
+            </div>
+            <div className="space-y-1.5">
+              {mongoPreviewDbs.map((dbItem) => {
+                const key = `${dbItem.dbName}|${dbItem.collection}`;
+                return (
+                  <label
+                    key={key}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-white px-3 py-2 cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="radio"
+                        name="mongo-migration-src"
+                        checked={selectedMongoSource === key}
+                        onChange={() => setSelectedMongoSource(key)}
+                      />
+                      <span className="font-mono font-bold text-[#002D1E]">
+                        {dbItem.dbName}.{dbItem.collection}
+                      </span>
+                      {dbItem.isRecommended && (
+                        <span className="text-[10px] font-bold text-emerald-700">· پیشنهادی</span>
+                      )}
+                    </div>
+                    <span className="text-[11px] text-[#6E7D66] tabular-nums">
+                      {dbItem.docsCount} سند · {dbItem.ordersCount} سفارش · {dbItem.nonZeroInventoryItems} قلم انبار
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={migratingMongo || !selectedMongoSource}
+                onClick={handleExecuteMongoMigration}
+                className="flex-1 bg-amber-700 text-white rounded-xl py-2 text-xs font-semibold disabled:opacity-50"
+              >
+                {migratingMongo ? "در حال انتقال داده‌ها…" : "شروع انتقال کامل به دیتابیس فعلی"}
+              </button>
+              <button
+                type="button"
+                disabled={migratingMongo}
+                onClick={() => {
+                  setMongoPreviewDbs([]);
+                  setSelectedMongoSource("");
+                }}
+                className="px-4 bg-white border border-[#DCE6D3] text-[#445140] rounded-xl py-2 text-xs font-medium"
+              >
+                انصراف
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
 
       {/* پاک‌سازی کش محلی مرورگر با قفل و تأیید دومرحله‌ای */}
       <div className="pt-2 border-t border-[#DCE6D3] space-y-2">

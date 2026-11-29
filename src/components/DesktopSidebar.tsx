@@ -94,7 +94,7 @@ export function DesktopSidebar({
           <img
             src={logoUrl}
             alt={`لوگوی ${brandName}`}
-            className="w-10 h-10 object-contain rounded-xl bg-[#F7FBF4] border border-[#DCE6D3] p-1 shrink-0"
+            className="boteh-logo-img w-10 h-10 object-contain rounded-xl bg-[#F7FBF4] border border-[#DCE6D3] p-1 shrink-0"
           />
           <div className="min-w-0">
             <div

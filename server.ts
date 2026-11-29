@@ -5,8 +5,8 @@ import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
-import { createServer as createViteServer } from "vite";
 import { MongoClient, Collection, Db } from "mongodb";
+import { Pool as PgPool } from "pg";
 import {
   resolveMongoConfig,
   rankCandidateDatabases,
@@ -14,6 +14,11 @@ import {
   sanitizeMongoError,
   CandidateDbStats,
 } from "./src/utils/mongoConfig.ts";
+import {
+  resolveDatabaseBackend,
+  sanitizeDbError,
+  validateExternalMongoMigrationUri,
+} from "./src/utils/dbDriver.ts";
 import {
   LOCATIONS,
   ROLES,
@@ -40,35 +45,63 @@ import {
   resolveFinanceState,
   sanitizeCustomFinanceAccess,
 } from "./src/utils/financeLogic.ts";
+import {
+  buildBackupPayload,
+  parseAndValidateBackupPayload,
+} from "./src/utils/dbBackup.ts";
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+const RESOLVED_DIRNAME =
+  typeof __dirname === "string"
+    ? __dirname
+    : path.dirname(fileURLToPath(import.meta.url));
 
+const IS_PRODUCTION = process.env.NODE_ENV === "production";
 const PORT = Number(process.env.PORT || 3000);
+const DB_CFG = resolveDatabaseBackend(process.env, "boteh");
+const DB_KIND = DB_CFG.kind;
 const MONGO_CFG = resolveMongoConfig(process.env, "boteh");
-const MONGODB_URI = MONGO_CFG.uri;
+const MONGODB_URI = DB_KIND === "mongodb" ? DB_CFG.uri : "";
+const POSTGRES_URI = DB_KIND === "postgres" ? DB_CFG.uri : "";
+const HAS_REMOTE_DB = DB_KIND === "postgres" || DB_KIND === "mongodb";
 const COLLECTION_NAME = "boteh_data";
 const ALLOWED_ORIGIN = process.env.ALLOWED_ORIGIN || "*";
-const SESSION_SECRET = process.env.SESSION_SECRET || "boteh-dev-session-secret-key-2026";
-const BOOTSTRAP_MANAGER_CODE = process.env.BOOTSTRAP_MANAGER_CODE || "admin";
-const BOOTSTRAP_MANAGER_PASSWORD = process.env.BOOTSTRAP_MANAGER_PASSWORD || "admin123";
+const SESSION_SECRET =
+  process.env.SESSION_SECRET || (IS_PRODUCTION ? "" : "boteh-dev-session-secret-key-2026");
+const BOOTSTRAP_MANAGER_CODE =
+  process.env.BOOTSTRAP_MANAGER_CODE || (IS_PRODUCTION ? "" : "admin");
+const BOOTSTRAP_MANAGER_PASSWORD =
+  process.env.BOOTSTRAP_MANAGER_PASSWORD || (IS_PRODUCTION ? "" : "admin123");
 const SESSION_TTL_MS = 1000 * 60 * 60 * 12;
-const VERSION = "v13.10";
+const VERSION = "v13.13";
 
 /* ----------------------------- SMS config ----------------------------- */
-const SMS_PROVIDER = String(process.env.SMS_PROVIDER || "melipayamak").trim().toLowerCase();
+const SMS_PROVIDER = String(
+  process.env.SMS_PROVIDER || (IS_PRODUCTION ? "none" : "melipayamak")
+)
+  .trim()
+  .toLowerCase();
 const SMS_API_KEY = process.env.SMS_API_KEY || "";
-const SMS_SENDER = process.env.SMS_SENDER || "50004001201042";
+const SMS_SENDER = process.env.SMS_SENDER || (IS_PRODUCTION ? "" : "50004001201042");
 const SMS_CUSTOM_URL = process.env.SMS_CUSTOM_URL || "";
 const SMS_CUSTOM_METHOD = String(process.env.SMS_CUSTOM_METHOD || "POST").toUpperCase();
 const SMS_CUSTOM_HEADERS = process.env.SMS_CUSTOM_HEADERS || "";
 const SMS_CUSTOM_BODY = process.env.SMS_CUSTOM_BODY || "";
 const MELIPAYAMAK_USERNAME = process.env.MELIPAYAMAK_USERNAME || "";
+const MELIPAYAMAK_URL =
+  process.env.MELIPAYAMAK_URL || "https://rest.payamak-panel.com/api/SendSMS/SendSMS";
+const MELIPAYAMAK_PATTERN_URL =
+  process.env.MELIPAYAMAK_PATTERN_URL ||
+  "https://rest.payamak-panel.com/api/SendSMS/BaseServiceNumber";
+const MELIPAYAMAK_SOAP_URL =
+  process.env.MELIPAYAMAK_SOAP_URL || "https://api.payamak-panel.com/post/send.asmx";
 const MELIPAYAMAK_PATTERN_METHOD = String(
   process.env.MELIPAYAMAK_PATTERN_METHOD || "rest"
 )
   .trim()
   .toLowerCase();
+const SMS_RETRY = Number.isFinite(Number(process.env.SMS_RETRY))
+  ? Math.max(0, Math.min(5, Number(process.env.SMS_RETRY)))
+  : 2;
 const SMS_MAX_LEN = 1200; // سقف کل متن ورودی (در صورت بلند بودن، خودکار دو/چند مرحله‌ای ارسال می‌شود)
 const SMS_PART_LIMIT = 140; // سقف مجاز هر مرحله برای جلوگیری از بریده شدن اقلام
 const SMS_ALLOW_PLAIN_AUTO =
@@ -115,7 +148,7 @@ const DEFAULT_SMS_SETTINGS = {
 };
 
 /* ------------------------- Storage Layer (Real MongoDB + Dev Local Fallback) ------------------------- */
-const LOCAL_STORE_PATH = path.resolve(__dirname, ".boteh-local-db.json");
+const LOCAL_STORE_PATH = path.resolve(RESOLVED_DIRNAME, ".boteh-local-db.json");
 let memoryStore: Record<string, { value: string; updatedAt: number }> = {};
 
 function loadLocalStore() {
@@ -144,16 +177,189 @@ interface BotehKvDoc {
 let mongoClient: MongoClient | null = null;
 let mongoDb: Db | null = null;
 let mongoCollection: Collection<BotehKvDoc> | null = null;
-let activeDbName = MONGO_CFG.explicitDbName || MONGO_CFG.uriDbName || MONGO_CFG.defaultDbName;
+let pgPool: PgPool | null = null;
+let pgReady = false;
+let pgConnectPromise: Promise<PgPool> | null = null;
+let activeDbName = DB_CFG.explicitDbName || DB_CFG.uriDbName || DB_CFG.defaultDbName;
 let connectPromise: Promise<Collection<BotehKvDoc>> | null = null;
-const IS_PRODUCTION = process.env.NODE_ENV === "production";
-let useDevLocalFallback = !MONGODB_URI;
+let alternateDbHint: {
+  dbName: string;
+  collection: string;
+  docsCount: number;
+  nonZeroInventoryItems: number;
+} | null = null;
+let useDevLocalFallback = !HAS_REMOTE_DB;
 let lastMongoError = "";
+
+const SCAN_SYSTEM_DBS = new Set(["admin", "local", "config"]);
 
 function resetMongoState() {
   mongoCollection = null;
   mongoDb = null;
   connectPromise = null;
+}
+
+function resetPostgresState() {
+  pgReady = false;
+  pgConnectPromise = null;
+}
+
+function parseInventoryKeyForScan(key: string) {
+  if (key === "boteh-inventory-items") {
+    return { isInventory: true, location: "legacy", isLegacy: true, isBackup: false };
+  }
+  if (key.startsWith("boteh-inventory-items:")) {
+    return {
+      isInventory: true,
+      location: key.slice("boteh-inventory-items:".length),
+      isLegacy: false,
+      isBackup: false,
+    };
+  }
+  if (key.startsWith("boteh-backup-inventory:")) {
+    const rest = key.slice("boteh-backup-inventory:".length);
+    return {
+      isInventory: true,
+      location: rest.split(":")[0] || "branch1",
+      isLegacy: false,
+      isBackup: true,
+    };
+  }
+  return { isInventory: false, location: "", isLegacy: false, isBackup: false };
+}
+
+interface ScannedDbInfo extends CandidateDbStats {
+  collection: string;
+  ordersCount: number;
+  inventoryKeys: Array<{
+    key: string;
+    location: string;
+    totalItems: number;
+    nonZeroItems: number;
+    totalQuantity: number;
+    updatedAt: number;
+    isLegacy: boolean;
+    isBackup: boolean;
+  }>;
+}
+
+async function inspectKvCollectionOnClient(
+  cli: MongoClient,
+  dbName: string,
+  colName: string
+): Promise<ScannedDbInfo> {
+  const col = cli.db(dbName).collection<BotehKvDoc>(colName);
+  const docsCount = await col.countDocuments();
+  if (!docsCount) {
+    return {
+      dbName,
+      collection: colName,
+      docsCount: 0,
+      inventoryKeys: [],
+      nonZeroInventoryItems: 0,
+      totalInventoryItems: 0,
+      hasUsers: false,
+      hasOrders: false,
+      ordersCount: 0,
+      latestUpdatedAt: 0,
+    };
+  }
+  const docs = await col
+    .find({}, { projection: { _id: 0, key: 1, value: 1, updatedAt: 1 } })
+    .limit(200)
+    .toArray();
+  const inventoryKeys: ScannedDbInfo["inventoryKeys"] = [];
+  let nonZeroInventoryItems = 0;
+  let totalInventoryItems = 0;
+  let hasUsers = false;
+  let hasOrders = false;
+  let ordersCount = 0;
+  let latestUpdatedAt = 0;
+
+  for (const d of docs) {
+    if (!d || typeof d.key !== "string") continue;
+    if (d.updatedAt && d.updatedAt > latestUpdatedAt) latestUpdatedAt = d.updatedAt;
+    if (d.key === KEY_USERS) hasUsers = true;
+    if (d.key === KEY_ORDERS) {
+      hasOrders = true;
+      try {
+        const parsedOrders = JSON.parse(d.value || "[]");
+        if (Array.isArray(parsedOrders)) ordersCount = parsedOrders.length;
+      } catch {
+        // ignore
+      }
+    }
+    const meta = parseInventoryKeyForScan(d.key);
+    if (meta.isInventory) {
+      const s = summarizeInventoryValue(d.value);
+      inventoryKeys.push({
+        key: d.key,
+        location: meta.location,
+        totalItems: s.totalItems,
+        nonZeroItems: s.nonZeroItems,
+        totalQuantity: s.totalQuantity,
+        updatedAt: d.updatedAt || 0,
+        isLegacy: meta.isLegacy,
+        isBackup: meta.isBackup,
+      });
+      if (!meta.isBackup) {
+        nonZeroInventoryItems += s.nonZeroItems;
+        totalInventoryItems += s.totalItems;
+      }
+    }
+  }
+
+  return {
+    dbName,
+    collection: colName,
+    docsCount,
+    inventoryKeys,
+    nonZeroInventoryItems,
+    totalInventoryItems,
+    hasUsers,
+    hasOrders,
+    ordersCount,
+    latestUpdatedAt,
+  };
+}
+
+async function scanAllAccessibleDatabases(cli: MongoClient): Promise<ScannedDbInfo[]> {
+  const dbNames = new Set<string>([MONGO_CFG.defaultDbName]);
+  if (MONGO_CFG.uriDbName) dbNames.add(MONGO_CFG.uriDbName);
+  if (MONGO_CFG.explicitDbName) dbNames.add(MONGO_CFG.explicitDbName);
+  try {
+    const listed = await cli.db().admin().listDatabases();
+    for (const d of listed.databases || []) {
+      if (d?.name && !SCAN_SYSTEM_DBS.has(d.name)) dbNames.add(d.name);
+    }
+  } catch {
+    ["my-app", "boteh", "bouteh", "test"].forEach((n) => dbNames.add(n));
+  }
+
+  const results: ScannedDbInfo[] = [];
+  for (const dbName of dbNames) {
+    if (SCAN_SYSTEM_DBS.has(dbName)) continue;
+    let colNames = [COLLECTION_NAME];
+    try {
+      const cols = await cli.db(dbName).listCollections({}, { nameOnly: true }).toArray();
+      if (cols.length) {
+        colNames = cols.map((c) => c.name).filter((n) => n && !n.startsWith("system."));
+      }
+    } catch {
+      colNames = [COLLECTION_NAME];
+    }
+    for (const colName of colNames) {
+      try {
+        const info = await inspectKvCollectionOnClient(cli, dbName, colName);
+        if (info.docsCount > 0 || (dbName === activeDbName && colName === COLLECTION_NAME)) {
+          results.push(info);
+        }
+      } catch {
+        // ignore inaccessible collection
+      }
+    }
+  }
+  return results;
 }
 
 async function connectMongoDB(): Promise<Collection<BotehKvDoc>> {
@@ -176,54 +382,32 @@ async function connectMongoDB(): Promise<Collection<BotehKvDoc>> {
     });
     try {
       await cli.connect();
-      let chosenDb = MONGO_CFG.explicitDbName;
-      if (!chosenDb) {
-        const candidateNames = Array.from(
-          new Set([MONGO_CFG.defaultDbName, MONGO_CFG.uriDbName].filter(Boolean))
-        );
-        const candidates: CandidateDbStats[] = [];
-        for (const dbName of candidateNames) {
-          try {
-            const docs = await cli
-              .db(dbName)
-              .collection<BotehKvDoc>(COLLECTION_NAME)
-              .find({}, { projection: { _id: 0, key: 1, value: 1, updatedAt: 1 } })
-              .limit(100)
-              .toArray();
-            let nonZeroInventoryItems = 0;
-            let totalInventoryItems = 0;
-            let hasUsers = false;
-            let hasOrders = false;
-            let latestUpdatedAt = 0;
-            for (const d of docs) {
-              if (d.updatedAt && d.updatedAt > latestUpdatedAt) latestUpdatedAt = d.updatedAt;
-              if (d.key === KEY_USERS) hasUsers = true;
-              if (d.key === KEY_ORDERS) hasOrders = true;
-              if (d.key === "boteh-inventory-items" || d.key.startsWith("boteh-inventory-items:")) {
-                const s = summarizeInventoryValue(d.value);
-                nonZeroInventoryItems += s.nonZeroItems;
-                totalInventoryItems += s.totalItems;
-              }
-            }
-            candidates.push({
-              dbName,
-              docsCount: docs.length,
-              nonZeroInventoryItems,
-              totalInventoryItems,
-              hasUsers,
-              hasOrders,
-              latestUpdatedAt,
-            });
-          } catch {
-            // ignore inaccessible db
-          }
-        }
-        chosenDb = rankCandidateDatabases(candidates, {
-          explicitDbName: MONGO_CFG.explicitDbName,
-          uriDbName: MONGO_CFG.uriDbName,
-          defaultDbName: MONGO_CFG.defaultDbName,
-        });
+      const scanned = await scanAllAccessibleDatabases(cli);
+      const botehCols = scanned.filter(
+        (s) => s.collection === COLLECTION_NAME && s.docsCount > 0
+      );
+      const chosenDb = rankCandidateDatabases(botehCols, {
+        explicitDbName: MONGO_CFG.explicitDbName,
+        uriDbName: MONGO_CFG.uriDbName,
+        defaultDbName: MONGO_CFG.defaultDbName,
+      });
+
+      alternateDbHint = null;
+      const chosenInfo = scanned.find(
+        (s) => s.dbName === chosenDb && s.collection === COLLECTION_NAME
+      );
+      const altWithStock = scanned.find(
+        (s) => s.dbName !== chosenDb && s.nonZeroInventoryItems > 0
+      );
+      if (altWithStock && (!chosenInfo || chosenInfo.nonZeroInventoryItems === 0)) {
+        alternateDbHint = {
+          dbName: altWithStock.dbName,
+          collection: altWithStock.collection,
+          docsCount: altWithStock.docsCount,
+          nonZeroInventoryItems: altWithStock.nonZeroInventoryItems,
+        };
       }
+
       const db = cli.db(chosenDb);
       await db.command({ ping: 1 });
       const col = db.collection<BotehKvDoc>(COLLECTION_NAME);
@@ -259,12 +443,161 @@ async function connectMongoDB(): Promise<Collection<BotehKvDoc>> {
   return connectPromise;
 }
 
-if (!MONGODB_URI || !IS_PRODUCTION) {
+async function createPgPoolAndEnsureTable(sslOption: false | { rejectUnauthorized: boolean } | undefined): Promise<PgPool> {
+  const pool = new PgPool({
+    connectionString: POSTGRES_URI,
+    max: 5,
+    idleTimeoutMillis: 30000,
+    connectionTimeoutMillis: IS_PRODUCTION ? 10000 : 3000,
+    ...(sslOption !== undefined ? { ssl: sslOption } : {}),
+  });
+  pool.on("error", (err) => {
+    lastMongoError = sanitizeDbError(err);
+    resetPostgresState();
+  });
+  try {
+    await pool.query("SELECT 1");
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS boteh_data (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at BIGINT NOT NULL DEFAULT 0
+      )
+    `);
+    return pool;
+  } catch (err) {
+    try {
+      await pool.end();
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+}
+
+async function connectPostgres(): Promise<PgPool> {
+  if (!POSTGRES_URI) {
+    throw new Error("postgres_uri_missing");
+  }
+  if (pgPool && pgReady) return pgPool;
+  if (pgConnectPromise) return pgConnectPromise;
+
+  pgConnectPromise = (async () => {
+    const initialSsl =
+      DB_CFG.sslMode === "require"
+        ? { rejectUnauthorized: false }
+        : DB_CFG.sslMode === "disable"
+          ? false
+          : undefined;
+    try {
+      let pool: PgPool;
+      try {
+        pool = await createPgPoolAndEnsureTable(initialSsl);
+      } catch (firstErr) {
+        if (DB_CFG.sslMode === "auto") {
+          const msg = String((firstErr as any)?.message || "").toLowerCase();
+          if (
+            msg.includes("ssl") ||
+            msg.includes("encryption") ||
+            msg.includes("pg_hba.conf") ||
+            msg.includes("no pg_hba")
+          ) {
+            pool = await createPgPoolAndEnsureTable({ rejectUnauthorized: false });
+          } else {
+            throw firstErr;
+          }
+        } else {
+          throw firstErr;
+        }
+      }
+
+      pgPool = pool;
+      pgReady = true;
+      activeDbName = DB_CFG.uriDbName || DB_CFG.explicitDbName || DB_CFG.defaultDbName;
+      useDevLocalFallback = false;
+      lastMongoError = "";
+      const cntRes = await pool.query<{ cnt: string }>("SELECT COUNT(*)::text AS cnt FROM boteh_data");
+      const docsCount = Number(cntRes.rows[0]?.cnt || 0);
+      console.log(
+        `✅ PostgreSQL connected (env: ${DB_CFG.envVar}, db: ${activeDbName}, table: ${COLLECTION_NAME}, docs: ${docsCount})`
+      );
+      return pool;
+    } catch (err) {
+      lastMongoError = sanitizeDbError(err);
+      resetPostgresState();
+      throw err;
+    }
+  })();
+
+  return pgConnectPromise;
+}
+
+function summarizeDocsArray(
+  dbName: string,
+  colName: string,
+  docs: Array<{ key: string; value: string; updatedAt: number }>
+): ScannedDbInfo {
+  const inventoryKeys: ScannedDbInfo["inventoryKeys"] = [];
+  let nonZeroInventoryItems = 0;
+  let totalInventoryItems = 0;
+  let hasUsers = false;
+  let hasOrders = false;
+  let ordersCount = 0;
+  let latestUpdatedAt = 0;
+
+  for (const d of docs) {
+    if (!d || typeof d.key !== "string") continue;
+    if (d.updatedAt && d.updatedAt > latestUpdatedAt) latestUpdatedAt = d.updatedAt;
+    if (d.key === KEY_USERS) hasUsers = true;
+    if (d.key === KEY_ORDERS) {
+      hasOrders = true;
+      try {
+        const parsedOrders = JSON.parse(d.value || "[]");
+        if (Array.isArray(parsedOrders)) ordersCount = parsedOrders.length;
+      } catch {
+        // ignore
+      }
+    }
+    const meta = parseInventoryKeyForScan(d.key);
+    if (meta.isInventory) {
+      const s = summarizeInventoryValue(d.value);
+      inventoryKeys.push({
+        key: d.key,
+        location: meta.location,
+        totalItems: s.totalItems,
+        nonZeroItems: s.nonZeroItems,
+        totalQuantity: s.totalQuantity,
+        updatedAt: d.updatedAt || 0,
+        isLegacy: meta.isLegacy,
+        isBackup: meta.isBackup,
+      });
+      if (!meta.isBackup) {
+        nonZeroInventoryItems += s.nonZeroItems;
+        totalInventoryItems += s.totalItems;
+      }
+    }
+  }
+
+  return {
+    dbName,
+    collection: colName,
+    docsCount: docs.length,
+    inventoryKeys,
+    nonZeroInventoryItems,
+    totalInventoryItems,
+    hasUsers,
+    hasOrders,
+    ordersCount,
+    latestUpdatedAt,
+  };
+}
+
+if (!HAS_REMOTE_DB || !IS_PRODUCTION) {
   loadLocalStore();
 }
 
 function ensureInitialDemoData() {
-  if (MONGODB_URI && IS_PRODUCTION) return;
+  if (HAS_REMOTE_DB && IS_PRODUCTION) return;
   if (!memoryStore[KEY_USERS]) {
     const ceoPass = hashPassword("123456");
     const mgrPass = hashPassword("123456");
@@ -483,6 +816,25 @@ function ensureInitialDemoData() {
 ensureInitialDemoData();
 
 async function readValue(key: string, fallbackValue: string | null) {
+  if (POSTGRES_URI && !useDevLocalFallback) {
+    try {
+      const pool = await connectPostgres();
+      const res = await pool.query<{ value: string; updated_at: string | number }>(
+        "SELECT value, updated_at FROM boteh_data WHERE key = $1 LIMIT 1",
+        [key]
+      );
+      if (!res.rows.length) return { value: fallbackValue, updatedAt: 0, exists: false };
+      return {
+        value: res.rows[0].value,
+        updatedAt: Number(res.rows[0].updated_at || 0),
+        exists: true,
+      };
+    } catch (err) {
+      if (IS_PRODUCTION) throw err;
+      useDevLocalFallback = true;
+      lastMongoError = sanitizeDbError(err);
+    }
+  }
   if (MONGODB_URI && !useDevLocalFallback) {
     try {
       const col = await connectMongoDB();
@@ -492,7 +844,7 @@ async function readValue(key: string, fallbackValue: string | null) {
     } catch (err) {
       if (IS_PRODUCTION) throw err;
       useDevLocalFallback = true;
-      lastMongoError = sanitizeMongoError(err);
+      lastMongoError = sanitizeDbError(err);
     }
   }
   const doc = memoryStore[key];
@@ -501,6 +853,22 @@ async function readValue(key: string, fallbackValue: string | null) {
 }
 async function writeValue(key: string, value: string) {
   const updatedAt = Date.now();
+  if (POSTGRES_URI && !useDevLocalFallback) {
+    try {
+      const pool = await connectPostgres();
+      await pool.query(
+        `INSERT INTO boteh_data (key, value, updated_at)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at`,
+        [key, value, updatedAt]
+      );
+      return updatedAt;
+    } catch (err) {
+      if (IS_PRODUCTION) throw err;
+      useDevLocalFallback = true;
+      lastMongoError = sanitizeDbError(err);
+    }
+  }
   if (MONGODB_URI && !useDevLocalFallback) {
     try {
       const col = await connectMongoDB();
@@ -509,7 +877,7 @@ async function writeValue(key: string, value: string) {
     } catch (err) {
       if (IS_PRODUCTION) throw err;
       useDevLocalFallback = true;
-      lastMongoError = sanitizeMongoError(err);
+      lastMongoError = sanitizeDbError(err);
     }
   }
   memoryStore[key] = { value, updatedAt };
@@ -517,6 +885,17 @@ async function writeValue(key: string, value: string) {
   return updatedAt;
 }
 async function deleteValue(key: string) {
+  if (POSTGRES_URI && !useDevLocalFallback) {
+    try {
+      const pool = await connectPostgres();
+      await pool.query("DELETE FROM boteh_data WHERE key = $1", [key]);
+      return;
+    } catch (err) {
+      if (IS_PRODUCTION) throw err;
+      useDevLocalFallback = true;
+      lastMongoError = sanitizeDbError(err);
+    }
+  }
   if (MONGODB_URI && !useDevLocalFallback) {
     try {
       const col = await connectMongoDB();
@@ -525,7 +904,7 @@ async function deleteValue(key: string) {
     } catch (err) {
       if (IS_PRODUCTION) throw err;
       useDevLocalFallback = true;
-      lastMongoError = sanitizeMongoError(err);
+      lastMongoError = sanitizeDbError(err);
     }
   }
   delete memoryStore[key];
@@ -767,10 +1146,313 @@ function canTouchLocation(u: TokenPayload, loc: string) {
 /* ------------------------- sms: provider adapters ---------------------- */
 function smsConfigured() {
   if (SMS_PROVIDER === "none") return false;
-  if (SMS_PROVIDER === "custom") return Boolean(SMS_CUSTOM_URL);
+  if (SMS_PROVIDER === "custom")
+    return Boolean(SMS_CUSTOM_URL) || (!IS_PRODUCTION && SMS_DRY_RUN);
   if (SMS_PROVIDER === "melipayamak")
-    return Boolean(SMS_API_KEY && MELIPAYAMAK_USERNAME && SMS_SENDER) || SMS_DRY_RUN;
-  return Boolean(SMS_API_KEY) || SMS_DRY_RUN;
+    return (
+      Boolean(SMS_API_KEY && MELIPAYAMAK_USERNAME && SMS_SENDER) ||
+      (!IS_PRODUCTION && SMS_DRY_RUN)
+    );
+  return Boolean(SMS_API_KEY) || (!IS_PRODUCTION && SMS_DRY_RUN);
+}
+
+const MELIPAYAMAK_ERRORS: Record<string, string> = {
+  0: "نام کاربری یا کلید API اشتباه است.",
+  2: "اعتبار پنل کافی نیست؛ پنل ملی‌پیامک را شارژ کنید.",
+  3: "محدودیت ارسال روزانه.",
+  4: "محدودیت حجم ارسال.",
+  5: "شمارهٔ فرستنده (خط) معتبر نیست.",
+  6: "سامانه در حال به‌روزرسانی است؛ بعداً تلاش کنید.",
+  7: "متن پیامک حاوی کلمهٔ فیلترشده است.",
+  9: "ارسال از خطوط عمومی از طریق وب‌سرویس ممکن نیست؛ باید خط خدماتی/اختصاصی داشته باشید.",
+  10: "کاربر فعال نیست.",
+  11: "ارسال نشد (کد ۱۱). معمولاً موقتی است؛ اگر تکرار شد متن را کمی تغییر دهید.",
+  12: "مدارک کاربر کامل نیست.",
+  14: "متن پیامک حاوی لینک است.",
+  15: "ارسال به بیش از یک شماره بدون «لغو11» ممکن نیست.",
+  16: "شمارهٔ گیرنده یافت نشد.",
+  17: "متن پیامک خالی است.",
+  18: "شمارهٔ گیرنده نامعتبر است.",
+  35: "شمارهٔ گیرنده در لیست سیاه مخابرات است.",
+  "-108": "IP سرور به دلیل تلاش ناموفق مسدود شده است.",
+  "-109": "باید IP سرور را در پنل به‌عنوان IP مجاز ثبت کنید.",
+  "-110": "پنل شما الزام کرده به‌جای رمز عبور از ApiKey استفاده شود؛ کلید API را در SMS_API_KEY بگذارید.",
+  "-1": "دسترسی ارسال با پترن در پنل شما غیرفعال است؛ با پشتیبانی ملی‌پیامک تماس بگیرید.",
+  "-2": "در ارسال با پترن فقط یک گیرنده در هر درخواست مجاز است.",
+  "-3": "خط ارسالی در سامانه تعریف نشده است؛ با پشتیبانی ملی‌پیامک تماس بگیرید.",
+  "-4": "کد پترن اشتباه است یا هنوز توسط ملی‌پیامک تأیید نشده.",
+  "-5": "تعداد یا ترتیب متغیرها با متن پترن همخوانی ندارد.",
+  "-6": "خطای داخلی ملی‌پیامک؛ بعداً تلاش کنید.",
+  "-7": "خطا در شمارهٔ فرستنده؛ با پشتیبانی ملی‌پیامک تماس بگیرید.",
+  "-10": "یکی از متغیرهای ارسالی شامل لینک است.",
+  "-111": "IP درخواست‌کننده نامعتبر است.",
+  19: "از محدودیت ساعتی ارسال پترن فراتر رفته‌اید.",
+};
+
+async function providerSend(to: string[], message: string) {
+  if (!smsConfigured()) {
+    const err: any = new Error("sms_not_configured");
+    err.httpStatus = 503;
+    throw err;
+  }
+  if (SMS_DRY_RUN) return { dryRun: true, provider: SMS_PROVIDER, raw: null, sentTo: to, failed: [] as any[] };
+
+  if (SMS_PROVIDER === "kavenegar") {
+    const url = `https://api.kavenegar.com/v1/${encodeURIComponent(SMS_API_KEY)}/sms/send.json`;
+    const form = new URLSearchParams({ receptor: to.join(","), message });
+    if (SMS_SENDER) form.set("sender", SMS_SENDER);
+    const r = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: form.toString(),
+      signal: AbortSignal.timeout(20000),
+    });
+    const j: any = await r.json().catch(() => null);
+    if (!r.ok || j?.return?.status !== 200) {
+      const err: any = new Error(`kavenegar_failed:${j?.return?.status || r.status}:${j?.return?.message || ""}`);
+      err.httpStatus = 502;
+      err.raw = j;
+      throw err;
+    }
+    return { provider: "kavenegar", raw: j, sentTo: to, failed: [] as any[] };
+  }
+
+  if (SMS_PROVIDER === "smsir") {
+    const body = { lineNumber: Number(SMS_SENDER) || 0, messageText: message, mobiles: to, sendDateTime: null };
+    const r = await fetch("https://api.sms.ir/v1/send/bulk", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "text/plain", "x-api-key": SMS_API_KEY },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(20000),
+    });
+    const j: any = await r.json().catch(() => null);
+    const st = j?.status;
+    const okStatus = st === undefined || st === null || st === 1 || st === 200 || j?.data !== undefined;
+    if (!r.ok || !okStatus) {
+      const err: any = new Error(`smsir_failed:${st ?? r.status}:${j?.message || ""}`);
+      err.httpStatus = 502;
+      err.raw = j;
+      throw err;
+    }
+    return { provider: "smsir", raw: j, sentTo: to, failed: [] as any[] };
+  }
+
+  if (SMS_PROVIDER === "melipayamak") {
+    const TRANSIENT = new Set([3, 4, 6, 11]);
+    const sendOne = async (phone: string) => {
+      const form = new URLSearchParams({
+        username: MELIPAYAMAK_USERNAME,
+        password: SMS_API_KEY,
+        to: phone,
+        from: SMS_SENDER,
+        text: message,
+      });
+      const r = await fetch(MELIPAYAMAK_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: form.toString(),
+        signal: AbortSignal.timeout(20000),
+      });
+      const text = (await r.text().catch(() => "")).trim();
+      let value: any = text;
+      try {
+        const j: any = JSON.parse(text);
+        value = j?.Value ?? j?.value ?? j?.ReturnValue ?? j?.result ?? j;
+      } catch {
+        // XML or plain numeric response
+      }
+      const numText = String(value ?? "").replace(/[^\d-]/g, "");
+      const num = numText === "" ? NaN : Number(numText);
+      const hint = MELIPAYAMAK_ERRORS[String(num)] || "";
+      const ok = r.ok && Number.isFinite(num) && num > 0 && !hint;
+      return { ok, phone, code: Number.isFinite(num) ? num : null, hint, httpStatus: r.status, raw: text.slice(0, 200), network: false };
+    };
+
+    const sentTo: string[] = [];
+    const failed: any[] = [];
+    for (const phone of to) {
+      let res: any = null;
+      for (let attempt = 0; attempt <= SMS_RETRY; attempt++) {
+        if (attempt > 0) await new Promise((r) => setTimeout(r, 1200 * attempt));
+        try {
+          res = await sendOne(phone);
+        } catch (e: any) {
+          res = { ok: false, phone, code: null, hint: "", network: true, error: e.message };
+        }
+        if (res.ok) break;
+        const transient = res.network || (res.code !== null && TRANSIENT.has(res.code));
+        if (!transient) break;
+      }
+      if (res?.ok) sentTo.push(phone);
+      else failed.push({ phone, code: res?.code ?? null, hint: res?.hint || (res?.network ? "خطای شبکه/تایم‌اوت" : "ارسال نشد"), raw: res?.raw || "" });
+    }
+
+    if (!sentTo.length) {
+      const first = failed[0] || {};
+      const err: any = new Error(first.hint ? `melipayamak: ${first.hint}` : `melipayamak_failed:${first.code ?? "unknown"}`);
+      err.httpStatus = 502;
+      err.raw = first.raw;
+      err.failed = failed;
+      throw err;
+    }
+    return { provider: "melipayamak", raw: "", sentTo, failed };
+  }
+
+  if (SMS_PROVIDER === "custom") {
+    let headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (SMS_CUSTOM_HEADERS.trim()) {
+      try { headers = { ...headers, ...JSON.parse(SMS_CUSTOM_HEADERS) }; } catch { /* ignore */ }
+    }
+    const bodyTemplate = SMS_CUSTOM_BODY.trim() || '{"to":"{to}","message":"{message}","sender":"{sender}"}';
+    const rendered = bodyTemplate
+      .replace(/\{to\}/g, to.join(","))
+      .replace(/\{message\}/g, message.replace(/"/g, '\\"').replace(/\n/g, "\\n"))
+      .replace(/\{sender\}/g, SMS_SENDER)
+      .replace(/\{apiKey\}/g, SMS_API_KEY);
+    const r = await fetch(SMS_CUSTOM_URL, {
+      method: SMS_CUSTOM_METHOD,
+      headers,
+      body: SMS_CUSTOM_METHOD === "GET" ? undefined : rendered,
+      signal: AbortSignal.timeout(20000),
+    });
+    const text = await r.text().catch(() => "");
+    if (!r.ok) {
+      const err: any = new Error(`custom_failed:${r.status}`);
+      err.httpStatus = 502;
+      err.raw = text;
+      throw err;
+    }
+    return { provider: "custom", raw: text.slice(0, 500), sentTo: to, failed: [] as any[] };
+  }
+
+  const err: any = new Error(`unknown_provider:${SMS_PROVIDER}`);
+  err.httpStatus = 500;
+  throw err;
+}
+
+function xmlEsc(v: unknown) {
+  return String(v ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+function soapPatternXml(bodyId: number, to: string, values: string[]) {
+  const items = (values || []).map((v) => `<string>${xmlEsc(v)}</string>`).join("");
+  return `<?xml version="1.0" encoding="utf-8"?>
+<soap:Envelope xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">
+  <soap:Body>
+    <SendByBaseNumber xmlns="http://tempuri.org/">
+      <username>${xmlEsc(MELIPAYAMAK_USERNAME)}</username>
+      <password>${xmlEsc(SMS_API_KEY)}</password>
+      <text>${items}</text>
+      <to>${xmlEsc(to)}</to>
+      <bodyId>${Number(bodyId) || 0}</bodyId>
+    </SendByBaseNumber>
+  </soap:Body>
+</soap:Envelope>`;
+}
+
+async function soapPatternSendOne(to: string, bodyId: number, values: string[]) {
+  const xml = soapPatternXml(bodyId, to, values);
+  const call = (url: string) =>
+    fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "text/xml; charset=utf-8",
+        SOAPAction: '"http://tempuri.org/SendByBaseNumber"',
+      },
+      body: xml,
+      signal: AbortSignal.timeout(20000),
+    });
+  let r: Response;
+  try {
+    r = await call(MELIPAYAMAK_SOAP_URL);
+  } catch {
+    r = await call(MELIPAYAMAK_SOAP_URL.replace(/^https:/, "http:"));
+  }
+  const raw = (await r.text().catch(() => "")).trim();
+  const fault = raw.match(/<faultstring[^>]*>([\s\S]*?)<\/faultstring>/i);
+  const m = raw.match(/<SendByBaseNumberResult[^>]*>([\s\S]*?)<\/SendByBaseNumberResult>/i);
+  const value = m ? m[1].trim() : "";
+  const digits = value.replace(/[^\d-]/g, "");
+  const num = digits === "" || digits === "-" ? NaN : Number(digits);
+  const hint = MELIPAYAMAK_ERRORS[String(num)] || (fault ? String(fault[1]).trim() : "");
+  const ok = r.ok && Number.isFinite(num) && num > 0 && !hint;
+  return { ok, phone: to, code: Number.isFinite(num) ? num : null, hint, raw: raw.slice(0, 300), transport: "soap", network: false };
+}
+
+async function providerSendPattern(to: string[], bodyId: number, values: string[]) {
+  if (!smsConfigured()) {
+    const err: any = new Error("sms_not_configured");
+    err.httpStatus = 503;
+    throw err;
+  }
+  if (SMS_DRY_RUN) return { dryRun: true, provider: SMS_PROVIDER, raw: null, sentTo: to, failed: [] as any[] };
+  const TRANSIENT = new Set([3, 4, 6, 11, 19]);
+  const sendOne = async (phone: string) => {
+    if (MELIPAYAMAK_PATTERN_METHOD === "soap") return soapPatternSendOne(phone, bodyId, values);
+    const form = new URLSearchParams({
+      username: MELIPAYAMAK_USERNAME,
+      password: SMS_API_KEY,
+      text: values.join(";"),
+      to: phone,
+      bodyId: String(bodyId),
+    });
+    const r = await fetch(MELIPAYAMAK_PATTERN_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: form.toString(),
+      signal: AbortSignal.timeout(20000),
+    });
+    const raw = (await r.text().catch(() => "")).trim();
+    let value: any = raw;
+    try {
+      const j: any = JSON.parse(raw);
+      value = j?.Value ?? j?.value ?? j?.ReturnValue ?? j?.result ?? j;
+    } catch {
+      // plain text / XML
+    }
+    const digits = String(value ?? "").replace(/[^\d-]/g, "");
+    const num = digits === "" || digits === "-" ? NaN : Number(digits);
+    const hint = MELIPAYAMAK_ERRORS[String(num)] || "";
+    const ok = r.ok && Number.isFinite(num) && num > 0 && !hint;
+    return { ok, phone, code: Number.isFinite(num) ? num : null, hint, raw, network: false };
+  };
+  const sentTo: string[] = [];
+  const failed: any[] = [];
+  for (const phone of to) {
+    let res: any = null;
+    for (let attempt = 0; attempt <= SMS_RETRY; attempt++) {
+      if (attempt) await new Promise((r) => setTimeout(r, 1500 * attempt));
+      try {
+        res = await sendOne(phone);
+      } catch {
+        res = { ok: false, phone, code: null, hint: "", network: true };
+      }
+      if (res.ok) break;
+      const transient = res.network || (res.code !== null && TRANSIENT.has(res.code));
+      if (!transient) break;
+    }
+    if (res?.ok) sentTo.push(phone);
+    else failed.push({ phone, code: res?.code ?? null, hint: res?.hint || (res?.network ? "خطای شبکه" : ""), raw: res?.raw || null });
+  }
+  if (!sentTo.length) {
+    const first = failed[0] || {};
+    const msg = first.hint ? `melipayamak(پترن): ${first.hint}` : `melipayamak_pattern_failed:${first.code ?? "unknown"}`;
+    const err: any = new Error(msg);
+    err.httpStatus = 502;
+    err.failed = failed;
+    err.code = first.code ?? null;
+    err.hint = first.hint || "";
+    err.raw = first.raw || null;
+    err.bodyId = bodyId;
+    err.values = values;
+    throw err;
+  }
+  return { provider: "melipayamak", pattern: true, raw: "", sentTo, failed };
 }
 
 const SMS_VARS: Record<string, string> = {
@@ -955,13 +1637,37 @@ async function sendSms({
     throw err;
   }
 
+  let result: any = null;
   let errorText = "";
+  let failedList: any[] = [];
   const autoKind = String(kind || "").startsWith("auto:");
   const blockPlain =
     SMS_PROVIDER === "melipayamak" && !usePattern && autoKind && !SMS_ALLOW_PLAIN_AUTO;
   if (blockPlain) {
     errorText =
       "no_pattern_code: کد پترن برای این پیام خودکار تنظیم نشده است؛ ارسال با خط تبلیغاتی مسدود شد";
+  } else {
+    try {
+      result = usePattern
+        ? await providerSendPattern(
+            filteredTargets,
+            bodyId,
+            Array.isArray(pattern?.values) ? pattern!.values : []
+          )
+        : await providerSend(filteredTargets, text);
+    } catch (e: any) {
+      errorText = e.message || "sms_send_failed";
+      if (Array.isArray(e.failed)) failedList = e.failed;
+    }
+  }
+
+  if (!errorText && Array.isArray(result?.failed) && result.failed.length) {
+    failedList = result.failed;
+    const sentCount = filteredTargets.length - failedList.length;
+    const detail = failedList
+      .map((f: any) => `${f.phone}${f.code ? ` (کد ${f.code})` : ""}: ${f.hint || "ارسال نشد"}`)
+      .join(" | ");
+    errorText = `${sentCount} از ${filteredTargets.length} شماره ارسال شد — ${detail}`;
   }
 
   const entry = {
@@ -986,11 +1692,15 @@ async function sendSms({
     partIndex: partIndex || 1,
     totalParts: totalParts || 1,
     mode: usePattern ? "pattern" : blockPlain ? "blocked" : "plain",
-    dryRun: SMS_DRY_RUN,
+    dryRun: Boolean(result?.dryRun ?? SMS_DRY_RUN),
     ok: !errorText,
     error: errorText,
-    sentTo: errorText ? [] : filteredTargets,
-    failed: [],
+    sentTo: Array.isArray(result?.sentTo)
+      ? result.sentTo
+      : errorText
+      ? []
+      : filteredTargets,
+    failed: failedList,
   };
   await pushSmsLog(entry);
   if (errorText) {
@@ -1106,7 +1816,8 @@ app.use(
 );
 
 /* --------------------------------- health ------------------------------ */
-app.get("/health", async (_req, res) => {
+app.get("/health", async (req, res) => {
+  const strict = req.query.strict === "1" || req.query.strict === "true";
   const basePayload = {
     version: VERSION,
     bootstrapConfigured:
@@ -1120,10 +1831,86 @@ app.get("/health", async (_req, res) => {
     patternMethod: MELIPAYAMAK_PATTERN_METHOD,
     patternOnlyForAuto: !SMS_ALLOW_PLAIN_AUTO,
   };
+  if (POSTGRES_URI) {
+    try {
+      const t0 = Date.now();
+      const pool = await Promise.race([
+        connectPostgres(),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("db_ping_timeout_4000ms")), 4000)
+        ),
+      ]);
+      const rowsRes = await pool.query<{ key: string; value: string; updated_at: string | number }>(
+        "SELECT key, value, updated_at FROM boteh_data ORDER BY key ASC"
+      );
+      const dbPingMs = Date.now() - t0;
+      const docs = rowsRes.rows.map((r) => ({
+        key: String(r.key),
+        value: String(r.value),
+        updatedAt: Number(r.updated_at || 0),
+      }));
+      const keySet = new Set(docs.map((d) => d.key));
+      const info = summarizeDocsArray(activeDbName, COLLECTION_NAME, docs);
+      const inventoryLocationsCount = docs.filter((d) =>
+        d.key.startsWith("boteh-inventory-items:")
+      ).length;
+      return res.json({
+        ok: true,
+        ...basePayload,
+        db: "connected",
+        storageMode: "postgresql",
+        dbPingMs,
+        dbName: activeDbName,
+        uriDbName: DB_CFG.uriDbName || null,
+        dbEnvVar: DB_CFG.envVar,
+        collection: COLLECTION_NAME,
+        table: COLLECTION_NAME,
+        documentsCount: docs.length,
+        hasUsers: keySet.has(KEY_USERS),
+        hasOrders: keySet.has(KEY_ORDERS),
+        hasHrData: keySet.has(KEY_HR_DATA),
+        hasFinanceData: keySet.has(KEY_FINANCE_DATA),
+        inventoryLocationsCount,
+        ordersCount: info.ordersCount,
+        inventorySummary: info.inventoryKeys,
+      });
+    } catch (e) {
+      if (!IS_PRODUCTION) {
+        useDevLocalFallback = true;
+        const localKeys = Object.keys(memoryStore);
+        return res.json({
+          ok: true,
+          ...basePayload,
+          db: "local-fallback-dev",
+          storageMode: "local-fallback-dev",
+          dbConfigured: true,
+          dbEnvVar: DB_CFG.envVar,
+          dbName: activeDbName,
+          documentsCount: localKeys.length,
+          dbNote: sanitizeDbError(e),
+        });
+      }
+      return res.status(strict ? 503 : 200).json({
+        ok: false,
+        ...basePayload,
+        db: "error",
+        storageMode: "postgresql",
+        dbConfigured: true,
+        dbEnvVar: DB_CFG.envVar,
+        dbName: activeDbName,
+        error: sanitizeDbError(e),
+      });
+    }
+  }
   if (MONGODB_URI) {
     try {
       const t0 = Date.now();
-      const col = await connectMongoDB();
+      const col = await Promise.race([
+        connectMongoDB(),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("db_ping_timeout_4000ms")), 4000)
+        ),
+      ]);
       if (mongoDb) await mongoDb.command({ ping: 1 });
       const dbPingMs = Date.now() - t0;
       const keys = await col
@@ -1133,6 +1920,30 @@ app.get("/health", async (_req, res) => {
       const inventoryLocationsCount = keys.filter((d) =>
         String(d.key).startsWith("boteh-inventory-items:")
       ).length;
+      let extraDiag: Record<string, any> = {};
+      if (mongoClient) {
+        const activeInfo = await inspectKvCollectionOnClient(
+          mongoClient,
+          activeDbName,
+          COLLECTION_NAME
+        );
+        const scanned = await scanAllAccessibleDatabases(mongoClient);
+        extraDiag = {
+          ordersCount: activeInfo.ordersCount,
+          inventorySummary: activeInfo.inventoryKeys,
+          databasesScanned: scanned.map((s) => ({
+            dbName: s.dbName,
+            collection: s.collection,
+            docsCount: s.docsCount,
+            nonZeroInventoryItems: s.nonZeroInventoryItems,
+            totalInventoryItems: s.totalInventoryItems,
+            hasUsers: s.hasUsers,
+            hasOrders: s.hasOrders,
+            isActive: s.dbName === activeDbName && s.collection === COLLECTION_NAME,
+          })),
+          ...(alternateDbHint ? { alternateDbWithData: alternateDbHint } : {}),
+        };
+      }
       return res.json({
         ok: true,
         ...basePayload,
@@ -1147,7 +1958,9 @@ app.get("/health", async (_req, res) => {
         hasUsers: keySet.has(KEY_USERS),
         hasOrders: keySet.has(KEY_ORDERS),
         hasHrData: keySet.has(KEY_HR_DATA),
+        hasFinanceData: keySet.has(KEY_FINANCE_DATA),
         inventoryLocationsCount,
+        ...extraDiag,
       });
     } catch (e) {
       if (!IS_PRODUCTION) {
@@ -1165,7 +1978,7 @@ app.get("/health", async (_req, res) => {
           mongoNote: sanitizeMongoError(e),
         });
       }
-      return res.status(503).json({
+      return res.status(strict ? 503 : 200).json({
         ok: false,
         ...basePayload,
         db: "error",
@@ -1196,107 +2009,56 @@ const SAFE_INV_KEY_RE =
 const SAFE_LOC_RE = /^[a-zA-Z0-9_-]{1,32}$/;
 
 function parseInvKeyMeta(key: string) {
-  if (key === "boteh-inventory-items") {
-    return { isInventory: true, location: "legacy", isLegacy: true, isBackup: false };
-  }
-  if (key.startsWith("boteh-inventory-items:")) {
-    return {
-      isInventory: true,
-      location: key.slice("boteh-inventory-items:".length),
-      isLegacy: false,
-      isBackup: false,
-    };
-  }
-  if (key.startsWith("boteh-backup-inventory:")) {
-    const rest = key.slice("boteh-backup-inventory:".length);
-    return {
-      isInventory: true,
-      location: rest.split(":")[0] || "branch1",
-      isLegacy: false,
-      isBackup: true,
-    };
-  }
-  return { isInventory: false, location: "", isLegacy: false, isBackup: false };
+  return parseInventoryKeyForScan(key);
 }
 
 app.get("/api/admin/db-diagnostics", auth, async (req, res) => {
   if (!isCEO(req.user)) return res.status(403).json({ ok: false, error: "ceo_only" });
   try {
+    if (POSTGRES_URI && !useDevLocalFallback) {
+      const pool = await connectPostgres();
+      const rowsRes = await pool.query<{ key: string; value: string; updated_at: string | number }>(
+        "SELECT key, value, updated_at FROM boteh_data ORDER BY key ASC"
+      );
+      const docs = rowsRes.rows.map((r) => ({
+        key: String(r.key),
+        value: String(r.value),
+        updatedAt: Number(r.updated_at || 0),
+      }));
+      const activeInfo = summarizeDocsArray(activeDbName, COLLECTION_NAME, docs);
+      return res.json({
+        ok: true,
+        version: VERSION,
+        dbName: activeDbName,
+        uriDbName: DB_CFG.uriDbName || null,
+        collection: COLLECTION_NAME,
+        storageMode: "postgresql",
+        documentsCount: activeInfo.docsCount,
+        ordersCount: activeInfo.ordersCount,
+        inventoryKeys: activeInfo.inventoryKeys,
+        databases: [
+          {
+            dbName: activeDbName,
+            collection: COLLECTION_NAME,
+            docsCount: activeInfo.docsCount,
+            inventoryKeys: activeInfo.inventoryKeys,
+            nonZeroInventoryItems: activeInfo.nonZeroInventoryItems,
+            hasUsers: activeInfo.hasUsers,
+            hasOrders: activeInfo.hasOrders,
+            isActive: true,
+          },
+        ],
+      });
+    }
     if (MONGODB_URI && !useDevLocalFallback) {
       await connectMongoDB();
       if (mongoClient) {
-        const dbNames = new Set<string>([activeDbName, MONGO_CFG.defaultDbName]);
-        if (MONGO_CFG.uriDbName) dbNames.add(MONGO_CFG.uriDbName);
-        try {
-          const listed = await mongoClient.db().admin().listDatabases();
-          for (const d of listed.databases || []) {
-            if (d?.name && !SYSTEM_DBS.has(d.name)) dbNames.add(d.name);
-          }
-        } catch {
-          // ignore if restricted
-        }
-        const databases: any[] = [];
-        let activeInventoryKeys: any[] = [];
-        let activeDocsCount = 0;
-        let activeOrdersCount = 0;
-        for (const dbName of dbNames) {
-          if (SYSTEM_DBS.has(dbName)) continue;
-          const col = mongoClient.db(dbName).collection<BotehKvDoc>(COLLECTION_NAME);
-          const docs = await col
-            .find({}, { projection: { _id: 0, key: 1, value: 1, updatedAt: 1 } })
-            .limit(200)
-            .toArray();
-          const invKeys: any[] = [];
-          let nonZeroTotal = 0;
-          let hasUsers = false;
-          let hasOrders = false;
-          let ordersCount = 0;
-          for (const d of docs) {
-            if (d.key === KEY_USERS) hasUsers = true;
-            if (d.key === KEY_ORDERS) {
-              hasOrders = true;
-              try {
-                const p = JSON.parse(d.value || "[]");
-                if (Array.isArray(p)) ordersCount = p.length;
-              } catch {
-                // ignore
-              }
-            }
-            const meta = parseInvKeyMeta(d.key);
-            if (meta.isInventory) {
-              const s = summarizeInventoryValue(d.value);
-              invKeys.push({
-                key: d.key,
-                location: meta.location,
-                totalItems: s.totalItems,
-                nonZeroItems: s.nonZeroItems,
-                totalQuantity: s.totalQuantity,
-                updatedAt: d.updatedAt || 0,
-                isLegacy: meta.isLegacy,
-                isBackup: meta.isBackup,
-              });
-              if (!meta.isBackup) nonZeroTotal += s.nonZeroItems;
-            }
-          }
-          const isActive = dbName === activeDbName;
-          if (isActive) {
-            activeInventoryKeys = invKeys;
-            activeDocsCount = docs.length;
-            activeOrdersCount = ordersCount;
-          }
-          if (docs.length > 0 || isActive) {
-            databases.push({
-              dbName,
-              collection: COLLECTION_NAME,
-              docsCount: docs.length,
-              inventoryKeys: invKeys,
-              nonZeroInventoryItems: nonZeroTotal,
-              hasUsers,
-              hasOrders,
-              isActive,
-            });
-          }
-        }
+        const activeInfo = await inspectKvCollectionOnClient(
+          mongoClient,
+          activeDbName,
+          COLLECTION_NAME
+        );
+        const scanned = await scanAllAccessibleDatabases(mongoClient);
         return res.json({
           ok: true,
           version: VERSION,
@@ -1304,10 +2066,19 @@ app.get("/api/admin/db-diagnostics", auth, async (req, res) => {
           uriDbName: MONGO_CFG.uriDbName || null,
           collection: COLLECTION_NAME,
           storageMode: "mongodb",
-          documentsCount: activeDocsCount,
-          ordersCount: activeOrdersCount,
-          inventoryKeys: activeInventoryKeys,
-          databases,
+          documentsCount: activeInfo.docsCount,
+          ordersCount: activeInfo.ordersCount,
+          inventoryKeys: activeInfo.inventoryKeys,
+          databases: scanned.map((s) => ({
+            dbName: s.dbName,
+            collection: s.collection,
+            docsCount: s.docsCount,
+            inventoryKeys: s.inventoryKeys,
+            nonZeroInventoryItems: s.nonZeroInventoryItems,
+            hasUsers: s.hasUsers,
+            hasOrders: s.hasOrders,
+            isActive: s.dbName === activeDbName && s.collection === COLLECTION_NAME,
+          })),
         });
       }
     }
@@ -1434,36 +2205,268 @@ app.post("/api/admin/db-recover", auth, async (req, res) => {
   }
 });
 
+app.get("/api/admin/db-export", auth, async (req, res) => {
+  if (!isCEO(req.user)) return res.status(403).json({ ok: false, error: "ceo_only" });
+  try {
+    let rawDocs: Array<{ key: string; value: string; updatedAt: number }> = [];
+    let dbName = "local-dev";
+    if (POSTGRES_URI && !useDevLocalFallback) {
+      const pool = await connectPostgres();
+      dbName = activeDbName;
+      const rowsRes = await pool.query<{ key: string; value: string; updated_at: string | number }>(
+        "SELECT key, value, updated_at FROM boteh_data ORDER BY key ASC"
+      );
+      rawDocs = rowsRes.rows.map((r) => ({
+        key: String(r.key || ""),
+        value: String(r.value || ""),
+        updatedAt: Number(r.updated_at || 0),
+      }));
+    } else if (MONGODB_URI && !useDevLocalFallback) {
+      const col = await connectMongoDB();
+      dbName = activeDbName;
+      const docs = await col
+        .find({}, { projection: { _id: 0, key: 1, value: 1, updatedAt: 1 } })
+        .toArray();
+      rawDocs = docs.map((d) => ({
+        key: String(d.key || ""),
+        value: typeof d.value === "string" ? d.value : JSON.stringify(d.value ?? null),
+        updatedAt: Number(d.updatedAt || 0),
+      }));
+    } else {
+      rawDocs = Object.entries(memoryStore).map(([k, v]) => ({
+        key: k,
+        value: typeof v?.value === "string" ? v.value : JSON.stringify(v?.value ?? null),
+        updatedAt: Number(v?.updatedAt || 0),
+      }));
+    }
+    const payload = buildBackupPayload(rawDocs, {
+      version: VERSION,
+      dbName,
+      collection: COLLECTION_NAME,
+    });
+    res.json({ ok: true, backup: payload });
+  } catch (e) {
+    console.error("db-export error:", sanitizeDbError(e));
+    res.status(503).json({ ok: false, error: "db_export_failed" });
+  }
+});
+
+async function writeDocumentsToActiveStore(
+  docs: Array<{ key: string; value: string; updatedAt: number }>
+): Promise<string> {
+  if (POSTGRES_URI && !useDevLocalFallback) {
+    const pool = await connectPostgres();
+    for (const doc of docs) {
+      await withKeyLock(doc.key, async () => {
+        await pool.query(
+          `INSERT INTO boteh_data (key, value, updated_at)
+           VALUES ($1, $2, $3)
+           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at`,
+          [doc.key, doc.value, doc.updatedAt || Date.now()]
+        );
+      });
+    }
+    return activeDbName;
+  }
+  if (MONGODB_URI && !useDevLocalFallback) {
+    const col = await connectMongoDB();
+    for (const doc of docs) {
+      await withKeyLock(doc.key, async () => {
+        await col.updateOne(
+          { key: doc.key },
+          {
+            $set: {
+              key: doc.key,
+              value: doc.value,
+              updatedAt: doc.updatedAt || Date.now(),
+            },
+          },
+          { upsert: true }
+        );
+      });
+    }
+    return activeDbName;
+  }
+  for (const doc of docs) {
+    await withKeyLock(doc.key, async () => {
+      memoryStore[doc.key] = {
+        value: doc.value,
+        updatedAt: doc.updatedAt || Date.now(),
+      };
+    });
+  }
+  saveLocalStore();
+  return "local-dev";
+}
+
+app.post(
+  "/api/admin/db-import",
+  express.json({ limit: "25mb" }),
+  auth,
+  async (req, res) => {
+    if (!isCEO(req.user)) return res.status(403).json({ ok: false, error: "ceo_only" });
+    try {
+      const candidate =
+        req.body && typeof req.body === "object" && "backup" in req.body
+          ? (req.body as any).backup
+          : req.body;
+      const validated = parseAndValidateBackupPayload(candidate);
+      if (validated.ok === false) {
+        return res.status(400).json({ ok: false, error: validated.error });
+      }
+      const targetDb = await writeDocumentsToActiveStore(validated.documents);
+      res.json({
+        ok: true,
+        dbName: targetDb,
+        importedCount: validated.documents.length,
+        summary: validated.summary,
+      });
+    } catch (e) {
+      console.error("db-import error:", sanitizeDbError(e));
+      res.status(503).json({ ok: false, error: "db_import_failed" });
+    }
+  }
+);
+
+app.post("/api/admin/mongo-preview", auth, async (req, res) => {
+  if (!isCEO(req.user)) return res.status(403).json({ ok: false, error: "ceo_only" });
+  const check = validateExternalMongoMigrationUri(req.body?.mongoUri);
+  if (check.ok === false) {
+    return res.status(400).json({ ok: false, error: check.error });
+  }
+  const srcClient = new MongoClient(check.uri, {
+    serverSelectionTimeoutMS: 6000,
+    connectTimeoutMS: 6000,
+    socketTimeoutMS: 15000,
+    maxPoolSize: 2,
+  });
+  try {
+    await srcClient.connect();
+    const scanned = await scanAllAccessibleDatabases(srcClient);
+    const nonEmpty = scanned.filter((s) => s.docsCount > 0);
+    const recommendedDb = rankCandidateDatabases(
+      nonEmpty.filter((s) => s.collection === COLLECTION_NAME),
+      {
+        explicitDbName: "",
+        uriDbName: resolveMongoConfig({ MONGODB_URI: check.uri }, "boteh").uriDbName,
+        defaultDbName: "boteh",
+      }
+    );
+    res.json({
+      ok: true,
+      recommendedDb,
+      databases: nonEmpty.map((s) => ({
+        dbName: s.dbName,
+        collection: s.collection,
+        docsCount: s.docsCount,
+        ordersCount: s.ordersCount,
+        nonZeroInventoryItems: s.nonZeroInventoryItems,
+        hasUsers: s.hasUsers,
+        hasOrders: s.hasOrders,
+        isRecommended: s.dbName === recommendedDb && s.collection === COLLECTION_NAME,
+      })),
+    });
+  } catch (e) {
+    res.status(502).json({ ok: false, error: sanitizeMongoError(e) });
+  } finally {
+    try {
+      await srcClient.close();
+    } catch {
+      // ignore
+    }
+  }
+});
+
+app.post("/api/admin/mongo-import", auth, async (req, res) => {
+  if (!isCEO(req.user)) return res.status(403).json({ ok: false, error: "ceo_only" });
+  const check = validateExternalMongoMigrationUri(req.body?.mongoUri);
+  if (check.ok === false) {
+    return res.status(400).json({ ok: false, error: check.error });
+  }
+  const sourceDb = String(req.body?.sourceDb || "").trim();
+  const sourceCollection = String(req.body?.sourceCollection || COLLECTION_NAME).trim();
+  if (
+    !SAFE_IDENT_RE.test(sourceDb) ||
+    SYSTEM_DBS.has(sourceDb) ||
+    !SAFE_IDENT_RE.test(sourceCollection)
+  ) {
+    return res.status(400).json({ ok: false, error: "invalid_source_db" });
+  }
+  const srcClient = new MongoClient(check.uri, {
+    serverSelectionTimeoutMS: 6000,
+    connectTimeoutMS: 6000,
+    socketTimeoutMS: 20000,
+    maxPoolSize: 2,
+  });
+  try {
+    await srcClient.connect();
+    const rawDocs = await srcClient
+      .db(sourceDb)
+      .collection<BotehKvDoc>(sourceCollection)
+      .find({}, { projection: { _id: 0, key: 1, value: 1, updatedAt: 1 } })
+      .toArray();
+    const payload = buildBackupPayload(
+      rawDocs.map((d) => ({
+        key: String(d.key || ""),
+        value: typeof d.value === "string" ? d.value : JSON.stringify(d.value ?? null),
+        updatedAt: Number(d.updatedAt || 0),
+      })),
+      { version: VERSION, dbName: sourceDb, collection: sourceCollection }
+    );
+    const validated = parseAndValidateBackupPayload(payload);
+    if (validated.ok === false) {
+      return res.status(400).json({ ok: false, error: validated.error });
+    }
+    const targetDb = await writeDocumentsToActiveStore(validated.documents);
+    res.json({
+      ok: true,
+      sourceDb,
+      targetDb,
+      importedCount: validated.documents.length,
+      summary: validated.summary,
+    });
+  } catch (e) {
+    console.error("mongo-import error:", sanitizeDbError(e));
+    res.status(502).json({ ok: false, error: sanitizeDbError(e) });
+  } finally {
+    try {
+      await srcClient.close();
+    } catch {
+      // ignore
+    }
+  }
+});
+
 /* ------------------------- Liara Export Endpoints ------------------------- */
 app.get("/api/liara/zip/:target", (req, res) => {
   const target = req.params.target;
   const zips: Record<string, { path: string; filename: string }> = {
     backend: {
-      path: path.resolve(__dirname, "public/deploy-zips/boteh-backend.zip"),
+      path: path.resolve(RESOLVED_DIRNAME, "public/deploy-zips/boteh-backend.zip"),
       filename: "boteh-backend.zip",
     },
     frontend: {
-      path: path.resolve(__dirname, "public/deploy-zips/boteh-frontend.zip"),
+      path: path.resolve(RESOLVED_DIRNAME, "public/deploy-zips/boteh-frontend.zip"),
       filename: "boteh-frontend.zip",
     },
     "boteh-backend.zip": {
-      path: path.resolve(__dirname, "public/deploy-zips/boteh-backend.zip"),
+      path: path.resolve(RESOLVED_DIRNAME, "public/deploy-zips/boteh-backend.zip"),
       filename: "boteh-backend.zip",
     },
     "boteh-frontend.zip": {
-      path: path.resolve(__dirname, "public/deploy-zips/boteh-frontend.zip"),
+      path: path.resolve(RESOLVED_DIRNAME, "public/deploy-zips/boteh-frontend.zip"),
       filename: "boteh-frontend.zip",
     },
     "boteh-backend-v13.6.zip": {
-      path: path.resolve(__dirname, "public/deploy-zips/boteh-backend.zip"),
+      path: path.resolve(RESOLVED_DIRNAME, "public/deploy-zips/boteh-backend.zip"),
       filename: "boteh-backend.zip",
     },
     "boteh-backend-nolock.zip": {
-      path: path.resolve(__dirname, "public/deploy-zips/boteh-backend-nolock.zip"),
+      path: path.resolve(RESOLVED_DIRNAME, "public/deploy-zips/boteh-backend-nolock.zip"),
       filename: "boteh-backend-nolock.zip",
     },
     "boteh-frontend-v12.13.zip": {
-      path: path.resolve(__dirname, "public/deploy-zips/boteh-frontend.zip"),
+      path: path.resolve(RESOLVED_DIRNAME, "public/deploy-zips/boteh-frontend.zip"),
       filename: "boteh-frontend.zip",
     },
   };
@@ -1483,31 +2486,31 @@ app.get("/api/liara/export/:target", (_req, res) => {
   const target = _req.params.target;
   const files: Record<string, { path: string; filename: string }> = {
     "server.js": {
-      path: path.resolve(__dirname, "liara-export/backend/server.js"),
+      path: path.resolve(RESOLVED_DIRNAME, "liara-export/backend/server.js"),
       filename: "server.js",
     },
     "package.json": {
-      path: path.resolve(__dirname, "liara-export/backend/package.json"),
+      path: path.resolve(RESOLVED_DIRNAME, "liara-export/backend/package.json"),
       filename: "package.json",
     },
     "package-lock.json": {
-      path: path.resolve(__dirname, "liara-export/backend/package-lock.json"),
+      path: path.resolve(RESOLVED_DIRNAME, "liara-export/backend/package-lock.json"),
       filename: "package-lock.json",
     },
     ".env.example": {
-      path: path.resolve(__dirname, "liara-export/backend/.env.example"),
+      path: path.resolve(RESOLVED_DIRNAME, "liara-export/backend/.env.example"),
       filename: ".env.example",
     },
     "index.html": {
-      path: path.resolve(__dirname, "liara-export/frontend/dist/index.html"),
+      path: path.resolve(RESOLVED_DIRNAME, "liara-export/frontend/dist/index.html"),
       filename: "index.html",
     },
     "sw.js": {
-      path: path.resolve(__dirname, "liara-export/frontend/dist/sw.js"),
+      path: path.resolve(RESOLVED_DIRNAME, "liara-export/frontend/dist/sw.js"),
       filename: "sw.js",
     },
     "index.source.html": {
-      path: path.resolve(__dirname, "liara-export/frontend/src/index.source.html"),
+      path: path.resolve(RESOLVED_DIRNAME, "liara-export/frontend/src/index.source.html"),
       filename: "index.source.html",
     },
   };
@@ -2533,44 +3536,103 @@ app.delete("/api/storage/:key", auth, async (req, res) => {
 });
 
 /* ------------------------- Vite / Static Middleware ------------------------- */
+process.on("unhandledRejection", (reason) => {
+  console.error("⚠️ Unhandled rejection:", sanitizeMongoError(reason));
+});
+
+async function initDbWithRetry(attempt = 1) {
+  if (!HAS_REMOTE_DB) return;
+  try {
+    if (POSTGRES_URI) {
+      await connectPostgres();
+    } else if (MONGODB_URI) {
+      await connectMongoDB();
+    }
+  } catch (e) {
+    const safeMsg = sanitizeDbError(e);
+    if (!IS_PRODUCTION) {
+      useDevLocalFallback = true;
+      console.warn(
+        `⚠️  Database unreachable in dev preview (${safeMsg}) — using local JSON fallback (.boteh-local-db.json)`
+      );
+      return;
+    }
+    console.error(`❌ DB init failed (attempt ${attempt}):`, safeMsg);
+    if (attempt < 5) {
+      setTimeout(() => initDbWithRetry(attempt + 1), 4000 * attempt);
+    }
+  }
+}
+
 async function startServer() {
-  if (MONGODB_URI) {
-    connectMongoDB().catch((e) => {
-      const safeMsg = sanitizeMongoError(e);
-      if (!IS_PRODUCTION) {
-        useDevLocalFallback = true;
-        console.warn(
-          `⚠️  MongoDB unreachable in dev preview (${safeMsg}) — using local JSON fallback (.boteh-local-db.json)`
-        );
-      } else {
-        console.error("❌ MongoDB initial connect failed:", safeMsg);
-      }
-    });
-  } else {
-    console.warn("⚠️  MONGODB_URI not set — running with local JSON fallback (.boteh-local-db.json)");
+  if (!HAS_REMOTE_DB) {
+    console.warn("⚠️  DATABASE_URL / MONGODB_URI not set — running with local JSON fallback (.boteh-local-db.json)");
   }
 
   if (process.env.NODE_ENV !== "production") {
+    const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: "spa",
+    });
+    app.use((req, res, next) => {
+      if (req.path !== "/@vite/client") return next();
+      delete req.headers["if-none-match"];
+      const chunks: Buffer[] = [];
+      const origWrite = res.write.bind(res);
+      const origEnd = res.end.bind(res);
+      res.write = ((chunk: any, ...args: any[]) => {
+        if (chunk) {
+          const enc = (typeof args[0] === "string" ? args[0] : "utf8") as BufferEncoding;
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), enc));
+        }
+        return true;
+      }) as any;
+      res.end = ((chunk?: any, ...args: any[]) => {
+        if (chunk) {
+          const enc = (typeof args[0] === "string" ? args[0] : "utf8") as BufferEncoding;
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), enc));
+        }
+        let body = Buffer.concat(chunks).toString("utf8");
+        body = body.replace(
+          /let wsTransport = createWebSocketModuleRunnerTransport\([\s\S]*?\}\);\s*return \{[\s\S]*?send\(data\) \{[\s\S]*?\}\s*\};/,
+          "return { connect() {}, disconnect() {}, send() {} };"
+        );
+        res.removeHeader("Content-Length");
+        res.removeHeader("ETag");
+        res.write = origWrite;
+        res.end = origEnd;
+        return origEnd(body, "utf8");
+      }) as any;
+      next();
     });
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), "dist");
-    app.use(express.static(distPath));
-    app.get("*", (_req, res) => {
-      res.sendFile(path.join(distPath, "index.html"));
-    });
+    const indexHtmlPath = path.join(distPath, "index.html");
+    if (fs.existsSync(indexHtmlPath)) {
+      app.use(express.static(distPath));
+      app.get("*", (_req, res) => {
+        res.sendFile(indexHtmlPath);
+      });
+    } else {
+      app.get("/", (_req, res) => {
+        res.json({ ok: true, service: "boteh-backend", version: VERSION });
+      });
+    }
   }
 
   const srv = app.listen(PORT, "0.0.0.0", () => {
-    console.log(`🚀 boteh-backend ${VERSION} running on http://0.0.0.0:${PORT}`);
+    console.log(
+      `🚀 boteh-backend ${VERSION} running on http://0.0.0.0:${PORT} (driver=${DB_KIND}, dbEnv=${DB_CFG.envVar || "MISSING"}, targetDb=${activeDbName})`
+    );
+    initDbWithRetry(1);
   });
 
   const shutdown = async () => {
     try {
       if (mongoClient) await mongoClient.close();
+      if (pgPool) await pgPool.end();
     } catch {
       // ignore
     }
