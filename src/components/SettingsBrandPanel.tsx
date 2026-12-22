@@ -355,7 +355,7 @@ export function SettingsBrandPanel({
         <div className="min-w-0">
           <h2 className="text-sm font-bold text-[#002D1E]">تنظیمات و برند</h2>
           <div className="text-[11px] text-[#6E7D66] mt-0.5 truncate">
-            {brandForm.brandName || "بوته"} · تم {currentTheme.label} · {branchEntries.length} واحد
+            {brandForm.brandName || "تراز"} · تم {currentTheme.label} · {branchEntries.length} واحد
           </div>
         </div>
         <SectionHelpPopover
@@ -373,7 +373,7 @@ export function SettingsBrandPanel({
       {/* ۱. هویت برند و لوگو */}
       <SettingsAccordion
         title="هویت برند و لوگو"
-        summary={`${brandForm.brandName || "بوته"} · ${brandForm.logoDataUrl ? "لوگوی اختصاصی" : "لوگوی پیش‌فرض"}`}
+        summary={`${brandForm.brandName || "تراز"} · ${brandForm.logoDataUrl ? "لوگوی اختصاصی" : "لوگوی پیش‌فرض"}`}
         icon={<Settings2 size={17} />}
         defaultOpen
         helpTitle="هویت برند و لوگو"
@@ -389,7 +389,7 @@ export function SettingsBrandPanel({
               disabled={!canEdit}
               value={brandForm.brandName || ""}
               onChange={(e) => setBrandForm({ ...brandForm, brandName: e.target.value })}
-              placeholder="بوته"
+              placeholder="نام برند مجموعه شما"
               className="mt-1 w-full border border-[#DCE6D3] rounded-xl px-3 py-2.5 text-sm bg-white disabled:opacity-60"
             />
           </div>

@@ -49,6 +49,12 @@ import {
   buildBackupPayload,
   parseAndValidateBackupPayload,
 } from "./src/utils/dbBackup.ts";
+import {
+  DEMO_SEED_VERSION,
+  DEMO_BRAND_CONFIG,
+  buildDemoSmsSettings,
+  buildFullDemoStoreSnapshot,
+} from "./src/utils/demoSeed.ts";
 
 const RESOLVED_DIRNAME =
   typeof __dirname === "string"
@@ -66,7 +72,10 @@ const HAS_REMOTE_DB = DB_KIND === "postgres" || DB_KIND === "mongodb";
 const COLLECTION_NAME = "boteh_data";
 const ALLOWED_ORIGIN = process.env.ALLOWED_ORIGIN || "*";
 const SESSION_SECRET =
-  process.env.SESSION_SECRET || (IS_PRODUCTION ? "" : "boteh-dev-session-secret-key-2026");
+  process.env.SESSION_SECRET ||
+  (!HAS_REMOTE_DB
+    ? "taraz-demo-session-secret-key-2026"
+    : crypto.randomBytes(32).toString("hex"));
 const BOOTSTRAP_MANAGER_CODE =
   process.env.BOOTSTRAP_MANAGER_CODE || (IS_PRODUCTION ? "" : "admin");
 const BOOTSTRAP_MANAGER_PASSWORD =
@@ -127,25 +136,7 @@ const KEY_BRAND_CONFIG = "boteh-brand-config";
 const KEY_HR_DATA = "boteh-hr-data";
 const KEY_FINANCE_DATA = "boteh-finance-data";
 
-const DEFAULT_SMS_SETTINGS = {
-  enabled: true,
-  autoOnShip: true,
-  autoOnReceive: false,
-  multiPartSms: true,
-  partCharLimit: 140,
-  templates: {
-    order_created: "بوته | ثبت درخواست {branch} — {count} قلم، کد {code}",
-    order_shipped: "بوته | سفارش {code} برای {branch} ارسال شد: {items}",
-    order_received: "بوته | {branch} دریافت سفارش {code} را تأیید کرد.",
-  },
-  recipients: { branch1: ["09133242304"], central: ["09133282178"], warehouse: ["09373599977"] },
-  extraNumbers: [],
-  patterns: {
-    order_created: { id: "573289", vars: ["code", "branch", "items"] },
-    order_shipped: { id: "573291", vars: ["code", "branch", "items"] },
-    order_received: { id: "", vars: ["code", "branch"] },
-  },
-};
+const DEFAULT_SMS_SETTINGS = buildDemoSmsSettings();
 
 /* ------------------------- Storage Layer (Real MongoDB + Dev Local Fallback) ------------------------- */
 const LOCAL_STORE_PATH = path.resolve(RESOLVED_DIRNAME, ".boteh-local-db.json");
@@ -596,220 +587,32 @@ if (!HAS_REMOTE_DB || !IS_PRODUCTION) {
   loadLocalStore();
 }
 
+const ALLOW_DEMO_RESET =
+  !HAS_REMOTE_DB || String(process.env.ALLOW_DEMO_RESET || "").trim().toLowerCase() === "true";
+
+function resetToWhiteLabelDemoData() {
+  memoryStore = buildFullDemoStoreSnapshot(hashPassword, Date.now());
+  saveLocalStore();
+}
+
+async function resetDemoDataEverywhere() {
+  const snapshot = buildFullDemoStoreSnapshot(hashPassword, Date.now());
+  if (HAS_REMOTE_DB && !useDevLocalFallback) {
+    for (const [key, entry] of Object.entries(snapshot)) {
+      await writeValue(key, entry.value);
+    }
+    return;
+  }
+  memoryStore = snapshot;
+  saveLocalStore();
+}
+
 function ensureInitialDemoData() {
   if (HAS_REMOTE_DB && IS_PRODUCTION) return;
-  if (!memoryStore[KEY_USERS]) {
-    const ceoPass = hashPassword("123456");
-    const mgrPass = hashPassword("123456");
-    const staffPass = hashPassword("123456");
-    const centralPass = hashPassword("123456");
-    const accPass = hashPassword("123456");
-    const cashierPass = hashPassword("123456");
-    const demoUsers = [
-      {
-        id: "user-ceo-1",
-        code: "100",
-        name: "علی کاشی (مدیرعامل)",
-        role: "ceo",
-        location: "all",
-        active: true,
-        phone: "09138201042",
-        passwordHash: ceoPass.hash,
-        passwordSalt: ceoPass.salt,
-        createdAt: Date.now() - 86400000 * 5,
-      },
-      {
-        id: "user-accountant-1",
-        code: "101",
-        name: "مهدی کریمی (مسئول مالی)",
-        role: "accountant",
-        location: "central",
-        active: true,
-        phone: "09131112233",
-        passwordHash: accPass.hash,
-        passwordSalt: accPass.salt,
-        createdAt: Date.now() - 86400000 * 4,
-      },
-      {
-        id: "user-mgr-b1",
-        code: "200",
-        name: "امیر حسین پناهی (سرپرست شعبه ۱)",
-        role: "branch_manager",
-        location: "branch1",
-        active: true,
-        phone: "09133242304",
-        passwordHash: mgrPass.hash,
-        passwordSalt: mgrPass.salt,
-        createdAt: Date.now() - 86400000 * 4,
-      },
-      {
-        id: "user-staff-b1",
-        code: "201",
-        name: "سارا احمدی (کارمند شعبه ۱)",
-        role: "staff",
-        location: "branch1",
-        active: true,
-        phone: "09123334455",
-        passwordHash: staffPass.hash,
-        passwordSalt: staffPass.salt,
-        createdAt: Date.now() - 86400000 * 3,
-      },
-      {
-        id: "user-cashier-b1",
-        code: "202",
-        name: "نگین شریفی (صندوقدار شعبه ۱)",
-        role: "cashier",
-        location: "branch1",
-        active: true,
-        phone: "09134445566",
-        passwordHash: cashierPass.hash,
-        passwordSalt: cashierPass.salt,
-        createdAt: Date.now() - 86400000 * 3,
-      },
-      {
-        id: "user-staff-central",
-        code: "300",
-        name: "حسین رضایی (مسئول شعبه مرکزی)",
-        role: "staff",
-        location: "central",
-        active: true,
-        phone: "09133282178",
-        passwordHash: centralPass.hash,
-        passwordSalt: centralPass.salt,
-        createdAt: Date.now() - 86400000 * 2,
-      },
-    ];
-    memoryStore[KEY_USERS] = {
-      value: JSON.stringify(demoUsers),
-      updatedAt: Date.now(),
-    };
-  } else {
-    try {
-      const existingUsers = JSON.parse(memoryStore[KEY_USERS].value || "[]");
-      if (Array.isArray(existingUsers)) {
-        let added = false;
-        if (!existingUsers.some((u: any) => u.code === "101")) {
-          const accPass = hashPassword("123456");
-          existingUsers.push({
-            id: "user-accountant-1",
-            code: "101",
-            name: "مهدی کریمی (مسئول مالی)",
-            role: "accountant",
-            location: "central",
-            active: true,
-            phone: "09131112233",
-            passwordHash: accPass.hash,
-            passwordSalt: accPass.salt,
-            createdAt: Date.now() - 86400000 * 4,
-          });
-          added = true;
-        }
-        if (!existingUsers.some((u: any) => u.code === "202")) {
-          const cashierPass = hashPassword("123456");
-          existingUsers.push({
-            id: "user-cashier-b1",
-            code: "202",
-            name: "نگین شریفی (صندوقدار شعبه ۱)",
-            role: "cashier",
-            location: "branch1",
-            active: true,
-            phone: "09134445566",
-            passwordHash: cashierPass.hash,
-            passwordSalt: cashierPass.salt,
-            createdAt: Date.now() - 86400000 * 3,
-          });
-          added = true;
-        }
-        if (added) {
-          memoryStore[KEY_USERS] = {
-            value: JSON.stringify(existingUsers),
-            updatedAt: Date.now(),
-          };
-        }
-      }
-    } catch {
-      // ignore malformed dev file
-    }
-  }
-  if (!memoryStore[KEY_ORDERS]) {
-    const ts = new Date().toLocaleString("fa-IR", {
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-    const demoOrders: OrderRecord[] = [
-      {
-        id: "ord-demo-ede123",
-        clientId: "cli-demo-1",
-        sourceLocation: "branch1",
-        sourceLabel: "شعبه ۱",
-        requestedBy: "امیر حسین پناهی",
-        createdAt: ts,
-        createdAtMs: Date.now() - 1800000,
-        status: "در انتظار بررسی",
-        items: [
-          { itemId: "میوه تازه__موز", name: "موز", unit: "کارتن", quantity: 1 },
-          { itemId: "میوه تازه__سیب", name: "سیب", unit: "سبد", quantity: 4 },
-          { itemId: "مواد خشک__نسکافه", name: "نسکافه", unit: "کیلو", quantity: 2 },
-          { itemId: "بسته‌بندی و ظروف__درب کاسه کیلویی", name: "درب کاسه کیلویی", unit: "کارتن", quantity: 1 },
-          { itemId: "بسته‌بندی و ظروف__بطری ۰.۵ لیتری", name: "بطری ۰.۵ لیتری", unit: "بسته", quantity: 1 },
-          { itemId: "بسته‌بندی و ظروف__قیف مینیاتوری", name: "قیف مینیاتوری", unit: "عدد", quantity: 100 },
-          { itemId: "مواد شوینده__وایتکس", name: "وایتکس", unit: "عدد", quantity: 1 },
-          { itemId: "مواد خشک__پسته", name: "چیپس", unit: "بسته", quantity: 10 },
-          { itemId: "میوه منجمد__انبه", name: "ذرت منجمد", unit: "بسته", quantity: 2 },
-          { itemId: "کیک و شیرینی__باقلوا", name: "پنیر پیتزا مطهر", unit: "بسته", quantity: 2 },
-        ],
-        history: [{ status: "ثبت شد", at: ts, by: "امیر حسین پناهی" }],
-      },
-      {
-        id: "ord-demo-d54t14",
-        clientId: "cli-demo-2",
-        sourceLocation: "branch1",
-        sourceLabel: "شعبه ۱",
-        requestedBy: "امیر حسین پناهی",
-        createdAt: ts,
-        createdAtMs: Date.now() - 7200000,
-        status: "ارسال شد",
-        items: [
-          { itemId: "مواد خشک__نسکافه", name: "نسکافه", unit: "کیلو", quantity: 5 },
-          { itemId: "بسته‌بندی و ظروف__قیف مینیاتوری", name: "قیف مینیاتوری", unit: "عدد", quantity: 100 },
-          { itemId: "مواد شوینده__مایع دستشویی", name: "باتکا", unit: "عدد", quantity: 1 },
-        ],
-        history: [
-          { status: "ثبت شد", at: ts, by: "امیر حسین پناهی" },
-          { status: "ارسال شد", at: ts, by: "حسین رضایی (مسئول شعبه مرکزی)" },
-        ],
-      },
-    ];
-    memoryStore[KEY_ORDERS] = {
-      value: JSON.stringify(demoOrders),
-      updatedAt: Date.now(),
-    };
-  }
-  if (!memoryStore[KEY_SMS_SETTINGS]) {
-    memoryStore[KEY_SMS_SETTINGS] = {
-      value: JSON.stringify(DEFAULT_SMS_SETTINGS),
-      updatedAt: Date.now(),
-    };
-  }
-  if (!memoryStore[KEY_CATALOG_META]) {
-    memoryStore[KEY_CATALOG_META] = {
-      value: JSON.stringify({
-        categories: DEFAULT_CATEGORY_ORDER,
-        units: DEFAULT_UNITS,
-      }),
-      updatedAt: Date.now(),
-    };
-  }
-  for (const loc of Object.keys(LOCATIONS)) {
-    const sugKey = `boteh-order-suggestions:${loc}`;
-    if (!memoryStore[sugKey]) {
-      memoryStore[sugKey] = {
-        value: "[]",
-        updatedAt: Date.now(),
-      };
-    }
+  const currentVersion = memoryStore["boteh-demo-seed-version"]?.value;
+  if (currentVersion !== DEMO_SEED_VERSION || !memoryStore[KEY_USERS]) {
+    resetToWhiteLabelDemoData();
+    return;
   }
   saveLocalStore();
 }
@@ -2437,89 +2240,46 @@ app.post("/api/admin/mongo-import", auth, async (req, res) => {
   }
 });
 
-/* ------------------------- Liara Export Endpoints ------------------------- */
-app.get("/api/liara/zip/:target", (req, res) => {
-  const target = req.params.target;
-  const zips: Record<string, { path: string; filename: string }> = {
-    backend: {
-      path: path.resolve(RESOLVED_DIRNAME, "public/deploy-zips/boteh-backend.zip"),
-      filename: "boteh-backend.zip",
-    },
-    frontend: {
-      path: path.resolve(RESOLVED_DIRNAME, "public/deploy-zips/boteh-frontend.zip"),
-      filename: "boteh-frontend.zip",
-    },
-    "boteh-backend.zip": {
-      path: path.resolve(RESOLVED_DIRNAME, "public/deploy-zips/boteh-backend.zip"),
-      filename: "boteh-backend.zip",
-    },
-    "boteh-frontend.zip": {
-      path: path.resolve(RESOLVED_DIRNAME, "public/deploy-zips/boteh-frontend.zip"),
-      filename: "boteh-frontend.zip",
-    },
-    "boteh-backend-v13.6.zip": {
-      path: path.resolve(RESOLVED_DIRNAME, "public/deploy-zips/boteh-backend.zip"),
-      filename: "boteh-backend.zip",
-    },
-    "boteh-backend-nolock.zip": {
-      path: path.resolve(RESOLVED_DIRNAME, "public/deploy-zips/boteh-backend-nolock.zip"),
-      filename: "boteh-backend-nolock.zip",
-    },
-    "boteh-frontend-v12.13.zip": {
-      path: path.resolve(RESOLVED_DIRNAME, "public/deploy-zips/boteh-frontend.zip"),
-      filename: "boteh-frontend.zip",
-    },
-  };
-  const info = zips[target];
-  if (!info || !fs.existsSync(info.path)) {
-    return res.status(404).json({ ok: false, error: "zip_not_found" });
-  }
-  const buf = fs.readFileSync(info.path);
-  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
-  res.setHeader("Content-Type", "application/zip");
-  res.setHeader("Content-Disposition", `attachment; filename="${info.filename}"`);
-  res.setHeader("Content-Length", String(buf.length));
-  res.send(buf);
+/* ------------------------------ Health Check ------------------------------ */
+app.get("/api/health", (_req, res) => {
+  res.json({
+    ok: true,
+    service: "taraz-erp",
+    version: VERSION,
+    dbKind: DB_KIND,
+    demoMode: ALLOW_DEMO_RESET,
+  });
 });
 
-app.get("/api/liara/export/:target", (_req, res) => {
-  const target = _req.params.target;
-  const files: Record<string, { path: string; filename: string }> = {
-    "server.js": {
-      path: path.resolve(RESOLVED_DIRNAME, "liara-export/backend/server.js"),
-      filename: "server.js",
-    },
-    "package.json": {
-      path: path.resolve(RESOLVED_DIRNAME, "liara-export/backend/package.json"),
-      filename: "package.json",
-    },
-    "package-lock.json": {
-      path: path.resolve(RESOLVED_DIRNAME, "liara-export/backend/package-lock.json"),
-      filename: "package-lock.json",
-    },
-    ".env.example": {
-      path: path.resolve(RESOLVED_DIRNAME, "liara-export/backend/.env.example"),
-      filename: ".env.example",
-    },
-    "index.html": {
-      path: path.resolve(RESOLVED_DIRNAME, "liara-export/frontend/dist/index.html"),
-      filename: "index.html",
-    },
-    "sw.js": {
-      path: path.resolve(RESOLVED_DIRNAME, "liara-export/frontend/dist/sw.js"),
-      filename: "sw.js",
-    },
-    "index.source.html": {
-      path: path.resolve(RESOLVED_DIRNAME, "liara-export/frontend/src/index.source.html"),
-      filename: "index.source.html",
-    },
-  };
-  const info = files[target];
-  if (!info || !fs.existsSync(info.path)) {
-    return res.status(404).json({ ok: false, error: "file_not_found" });
+/* ------------------------ Public Brand & Demo Sandbox ------------------------ */
+app.get("/api/brand/public", async (_req, res) => {
+  try {
+    const doc = await readValue(KEY_BRAND_CONFIG, null);
+    let brandConfig = DEMO_BRAND_CONFIG;
+    if (doc.exists && doc.value) {
+      try {
+        brandConfig = { ...DEMO_BRAND_CONFIG, ...JSON.parse(doc.value) };
+      } catch {
+        // fallback to default
+      }
+    }
+    res.json({ ok: true, brandConfig, demoMode: ALLOW_DEMO_RESET });
+  } catch {
+    res.json({ ok: true, brandConfig: DEMO_BRAND_CONFIG, demoMode: ALLOW_DEMO_RESET });
   }
-  const content = fs.readFileSync(info.path, "utf8");
-  res.json({ ok: true, filename: info.filename, content });
+});
+
+app.post("/api/demo/reset", async (_req, res) => {
+  if (!ALLOW_DEMO_RESET) {
+    return res.status(403).json({ ok: false, error: "demo_reset_disabled" });
+  }
+  try {
+    await resetDemoDataEverywhere();
+    res.json({ ok: true, resetAt: Date.now() });
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ ok: false, error: "server_error" });
+  }
 });
 
 /* --------------------------------- auth -------------------------------- */
@@ -3608,25 +3368,52 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.join(process.cwd(), "dist");
+    const cwdDist = path.join(process.cwd(), "dist");
+    const relDist = path.join(RESOLVED_DIRNAME, "dist");
+    const distPath = fs.existsSync(path.join(cwdDist, "index.html")) ? cwdDist : relDist;
     const indexHtmlPath = path.join(distPath, "index.html");
     if (fs.existsSync(indexHtmlPath)) {
-      app.use(express.static(distPath));
+      app.use(
+        express.static(distPath, {
+          setHeaders(res, filePath) {
+            if (
+              filePath.endsWith("index.html") ||
+              filePath.endsWith("sw.js") ||
+              filePath.endsWith("manifest.webmanifest")
+            ) {
+              res.setHeader("Cache-Control", "no-cache");
+            }
+          },
+        })
+      );
+      app.all("/api/*", (_req, res) => {
+        res.status(404).json({ ok: false, error: "not_found" });
+      });
       app.get("*", (_req, res) => {
+        res.setHeader("Cache-Control", "no-cache");
         res.sendFile(indexHtmlPath);
       });
     } else {
       app.get("/", (_req, res) => {
-        res.json({ ok: true, service: "boteh-backend", version: VERSION });
+        res.json({ ok: true, service: "taraz-erp", version: VERSION });
       });
     }
   }
 
   const srv = app.listen(PORT, "0.0.0.0", () => {
     console.log(
-      `🚀 boteh-backend ${VERSION} running on http://0.0.0.0:${PORT} (driver=${DB_KIND}, dbEnv=${DB_CFG.envVar || "MISSING"}, targetDb=${activeDbName})`
+      `🚀 taraz-erp ${VERSION} running on http://0.0.0.0:${PORT} (driver=${DB_KIND}, dbEnv=${DB_CFG.envVar || "MISSING"}, targetDb=${activeDbName})`
     );
     initDbWithRetry(1);
+    if (HAS_REMOTE_DB && ALLOW_DEMO_RESET) {
+      readValue("boteh-demo-seed-version", null)
+        .then((doc) => {
+          if (!doc.exists) return resetDemoDataEverywhere();
+        })
+        .catch(() => {
+          // retry handled on explicit reset
+        });
+    }
   });
 
   const shutdown = async () => {

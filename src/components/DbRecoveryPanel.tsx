@@ -339,7 +339,7 @@ export function DbRecoveryPanel({
   const translateMigrationError = (code?: string) => {
     switch (code) {
       case "blocked_private_or_local_host":
-        return "آدرس‌های داخلی یا لوکال مجاز نیستند؛ فقط آدرس شبکه عمومی لیارا را وارد کنید.";
+        return "آدرس‌های داخلی یا لوکال مجاز نیستند؛ فقط آدرس شبکه عمومی دیتابیس را وارد کنید.";
       case "invalid_mongo_uri_scheme":
         return "آدرس اتصال باید با mongodb:// یا mongodb+srv:// شروع شود.";
       case "empty_mongo_uri":
@@ -559,7 +559,7 @@ export function DbRecoveryPanel({
                     ? "PostgreSQL"
                     : data.storageMode === "mongodb"
                       ? "MongoDB"
-                      : "پیش‌نمایش لوکال"}
+                      : "دیتابیس داخلی سرور"}
                 </div>
               )}
             </div>
@@ -838,14 +838,14 @@ export function DbRecoveryPanel({
         )}
       </div>
 
-      {/* مهاجرت مستقیم از MongoDB قبلی (لیارا) به دیتابیس فعلی */}
+      {/* مهاجرت مستقیم از MongoDB خارجی به دیتابیس فعلی */}
       <div className="pt-2 border-t border-[#DCE6D3] space-y-2.5">
         <div className="space-y-0.5">
           <div className="text-xs font-semibold text-[#002D1E]">
-            انتقال مستقیم از MongoDB قبلی (لیارا) به دیتابیس فعلی
+            انتقال مستقیم از MongoDB خارجی به دیتابیس فعلی
           </div>
           <div className="text-[11px] text-[#6E7D66]">
-            اگر شبکه عمومی MongoDB لیارا را موقت باز کرده‌اید، لینک اتصال (mongodb://...) را اینجا بزنید تا بدون نیاز به دستور ترمینال همهٔ داده‌ها یکجا به PostgreSQL منتقل شوند.
+            در صورت نیاز به انتقال داده از سرور قبلی، لینک اتصال (mongodb://...) را وارد کنید تا تمام داده‌ها به‌صورت یکجا منتقل شوند.
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -855,7 +855,7 @@ export function DbRecoveryPanel({
             disabled={!unlocked || migratingMongo}
             value={mongoUriInput}
             onChange={(e) => setMongoUriInput(e.target.value)}
-            placeholder="mongodb://root:...@elbrus.liara.cloud:31963/..."
+            placeholder="mongodb://user:pass@db.example.com:27017/..."
             aria-label="آدرس اتصال MongoDB مبدا برای انتقال"
             className="flex-1 min-w-[220px] rounded-xl border border-[#DCE6D3] bg-white px-3 py-2 text-xs font-mono disabled:opacity-40"
           />
@@ -866,7 +866,7 @@ export function DbRecoveryPanel({
             className="w-full sm:w-auto px-3.5 py-2 rounded-xl border border-[#DCE6D3] bg-[#F7FBF4] hover:bg-[#EAF6F3] text-[#002D1E] text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-40"
           >
             <ArrowRightLeft size={13} />
-            <span>{scanningMongo ? "در حال بررسی…" : "اسکن دیتابیس لیارا"}</span>
+            <span>{scanningMongo ? "در حال بررسی…" : "بررسی دیتابیس مبدا"}</span>
           </button>
         </div>
 

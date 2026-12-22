@@ -1,9 +1,9 @@
 import crypto from "crypto";
 
 export const LOCATIONS: Record<string, string> = {
-  branch1: "شعبه ۱",
-  central: "شعبه مرکزی",
-  warehouse: "انبار مرکزی",
+  branch1: "شعبه ولیعصر (۱)",
+  central: "شعبه الهیه (مرکزی)",
+  warehouse: "انبار و آشپزخانه مرکزی",
 };
 
 export interface BrandFeatures {
@@ -46,8 +46,8 @@ export interface BrandThemePreset {
 export const BRAND_THEMES: BrandThemePreset[] = [
   {
     id: "boteh",
-    label: "سبز بوته (پیش‌فرض)",
-    description: "سبز تیره و نعنایی — مناسب جلاتو، بستنی و آبمیوه طبیعی",
+    label: "سبز کلاسیک",
+    description: "سبز تیره و نعنایی — مناسب کافه، نوشیدنی طبیعی و فروشگاه",
     primary: "#002D1E",
     accent: "#3F7D4C",
     bg: "#EAF6F3",
@@ -99,11 +99,11 @@ export interface BrandConfig {
 }
 
 export const DEFAULT_BRAND_CONFIG: BrandConfig = {
-  brandName: "بوته",
-  tagline: "مدیریت انبار و سفارش",
-  primaryColor: "#002D1E",
-  accentColor: "#3F7D4C",
-  themeId: "boteh",
+  brandName: "تراز",
+  tagline: "سامانه یکپارچه مدیریت شعب کافه و رستوران",
+  primaryColor: "#2C1810",
+  accentColor: "#9C5A32",
+  themeId: "espresso",
   logoDataUrl: "",
   defaultDarkMode: false,
   features: { ...DEFAULT_BRAND_FEATURES },

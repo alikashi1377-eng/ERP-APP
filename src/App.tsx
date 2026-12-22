@@ -109,11 +109,21 @@ import {
   isPerishableCategory,
 } from "./utils/inventoryIntelligence";
 import { HrDepartment } from "./components/HrDepartment";
+import {
+  DEMO_BRAND_CONFIG,
+  DEMO_CATEGORIES,
+  DEMO_ROLE_PROFILES,
+  DEMO_UNITS,
+  buildDemoHrState,
+} from "./utils/demoSeed";
 
 let LOCATIONS: Record<string, string> = { ...BASE_LOCATIONS };
 
 const IS_PRODUCTION_BUILD =
   typeof window !== "undefined" && Boolean((window as any).__BOTEH_PRODUCTION__);
+const SHOW_DEV_TOOLS =
+  typeof window !== "undefined" &&
+  new URLSearchParams(window.location.search).get("dev") === "1";
 const API_BASE_URL =
   typeof window !== "undefined" && (window as any).__BOTEH_API_BASE__ !== undefined
     ? String((window as any).__BOTEH_API_BASE__)
@@ -129,7 +139,7 @@ const RETRY_MS = 20000;
 const LOGO_URL =
   typeof window !== "undefined" && (window as any).__BOTEH_LOGO_SRC__
     ? String((window as any).__BOTEH_LOGO_SRC__)
-    : "/assets/aistudio/download_c554fe1d.png";
+    : "/brand-logo.svg";
 
 const CENTRAL_STATUSES = ["در انتظار بررسی", "در حال بارگیری", "ارسال شد", "دریافت شد"];
 const KEY_SUGGESTIONS = (loc: string) => `boteh-order-suggestions:${loc}`;
@@ -476,9 +486,9 @@ function ThemeStyleInjector({
 }
 
 const DEFAULT_SMS_TEMPLATES: Record<string, string> = {
-  order_created: "بوته | ثبت درخواست {branch} — {count} قلم، کد {code}",
-  order_shipped: "بوته | سفارش {code} برای {branch} ارسال شد: {items}",
-  order_received: "بوته | {branch} دریافت سفارش {code} را تأیید کرد.",
+  order_created: "تراز | ثبت درخواست {branch} — {count} قلم، کد {code}",
+  order_shipped: "تراز | سفارش {code} برای {branch} ارسال شد: {items}",
+  order_received: "تراز | {branch} دریافت سفارش {code} را تأیید کرد.",
 };
 
 const ERR_FA: Record<string, string> = {
@@ -620,6 +630,12 @@ async function apiMe() {
   const d = await api("/api/auth/me", { headers: authHeaders() });
   if (d.token) setAuthToken(d.token);
   return d.user;
+}
+async function apiPublicBrand() {
+  return api("/api/brand/public");
+}
+async function apiDemoReset() {
+  return api("/api/demo/reset", { method: "POST", headers: J });
 }
 const apiUsers = async () => (await api("/api/users", { headers: authHeaders() })).users || [];
 const apiCreateUser = (p: any) =>
@@ -1930,10 +1946,12 @@ function Login({
   onLogin,
   brandConfig = DEFAULT_BRAND_CONFIG,
   darkMode = false,
+  demoMode = true,
 }: {
   onLogin: (u: any) => void;
   brandConfig?: BrandConfig;
   darkMode?: boolean;
+  demoMode?: boolean;
 }) {
   const [location, setLocation] = useState("branch1");
   const [role, setRole] = useState("branch_manager");
@@ -1941,6 +1959,8 @@ function Login({
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [busyCode, setBusyCode] = useState("");
+  const [showManualForm, setShowManualForm] = useState(!demoMode);
   const [showBoot, setShowBoot] = useState(false);
   const [bootCode, setBootCode] = useState("");
   const [bootPassword, setBootPassword] = useState("");
@@ -1972,132 +1992,249 @@ function Login({
     }
   };
 
+  const quickLogin = async (profile: (typeof DEMO_ROLE_PROFILES)[number]) => {
+    setError("");
+    setBusy(true);
+    setBusyCode(profile.code);
+    try {
+      onLogin(
+        await apiLogin(profile.code, profile.password, profile.role, profile.location)
+      );
+    } catch (err: any) {
+      setError(
+        err.status === 0
+          ? "اتصال به سرور برقرار نشد. اینترنت را بررسی کنید."
+          : "ورود به حساب نمونه انجام نشد. دوباره تلاش کنید."
+      );
+    } finally {
+      setBusy(false);
+      setBusyCode("");
+    }
+  };
+
   const activeLogo = brandConfig?.logoDataUrl || LOGO_URL;
-  const activeBrandName = brandConfig?.brandName || "بوته";
+  const activeBrandName = brandConfig?.brandName || DEMO_BRAND_CONFIG.brandName;
   const activeTagline =
-    brandConfig?.tagline || "سامانه مدیریت انبار و سفارش مرکزی";
+    brandConfig?.tagline || DEMO_BRAND_CONFIG.tagline;
+  const locMap = brandConfig?.locations || LOCATIONS;
 
   return (
     <div
-      className={`min-h-screen flex items-center justify-center p-5 bg-[#EAF6F3] ${
+      className={`min-h-screen flex items-center justify-center px-4 py-8 sm:p-6 bg-[#EAF6F3] ${
         darkMode ? "boteh-dark" : ""
       }`}
       dir="rtl"
     >
-      <div className="w-full max-w-md">
-        <div className="text-center mb-5">
+      <div className={`w-full ${demoMode ? "max-w-4xl" : "max-w-md"} space-y-6`}>
+        <div className="text-center space-y-2">
           <img
             src={activeLogo}
             alt={`لوگوی ${activeBrandName}`}
-            className="boteh-logo-img w-20 h-20 mx-auto object-contain mb-2 drop-shadow-sm rounded-2xl"
+            className="boteh-logo-img w-16 h-16 sm:w-20 sm:h-20 mx-auto object-contain drop-shadow-xs rounded-2xl"
           />
-          <div className="text-4xl text-[#002D1E]" style={{ fontFamily: "Lalezar" }}>
+          <h1
+            className="text-3xl sm:text-4xl text-[#002D1E]"
+            style={{ fontFamily: "Lalezar, Vazirmatn, sans-serif", textWrap: "balance" }}
+          >
             {activeBrandName}
-          </div>
-          <div className="text-sm text-[#6E7D66] mt-1">{activeTagline}</div>
+          </h1>
+          <p className="text-xs sm:text-sm text-[#6E7D66] max-w-lg mx-auto leading-6">
+            {activeTagline}
+          </p>
         </div>
 
-        <form
-          onSubmit={submit}
-          className="bg-white rounded-2xl border border-[#DCE6D3] shadow-sm p-5 space-y-3"
-        >
-          <div>
-            <label className="text-xs text-[#445140]">۱. شعبه / محل فعالیت</label>
-            <select
-              value={location}
-              onChange={(e) => setLocation(e.target.value)}
-              className="mt-1 w-full border border-[#DCE6D3] rounded-xl px-3 py-3 bg-white text-sm"
-            >
-              {Object.entries(LOCATIONS).map(([k, v]) => (
-                <option key={k} value={k}>
-                  {v}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className="text-xs text-[#445140]">۲. سمت</label>
-            <select
-              value={role}
-              onChange={(e) => setRole(e.target.value)}
-              className="mt-1 w-full border border-[#DCE6D3] rounded-xl px-3 py-3 bg-white text-sm"
-            >
-              {(ROLES_BY_LOCATION[location] || ["branch_manager", "cashier", "staff"]).map((r) => (
-                <option key={r} value={r}>
-                  {ROLE_LABELS[r] || r}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className="text-xs text-[#445140]">۳. کد پرسنلی</label>
-            <input
-              value={code}
-              onChange={(e) => setCode(e.target.value)}
-              className="mt-1 w-full border border-[#DCE6D3] rounded-xl px-3 py-3 text-sm"
-              placeholder="کد پرسنلی"
-            />
-          </div>
-          <div>
-            <label className="text-xs text-[#445140]">۴. رمز عبور</label>
-            <input
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="mt-1 w-full border border-[#DCE6D3] rounded-xl px-3 py-3 text-sm"
-              placeholder="رمز عبور"
-            />
-          </div>
-          {error && (
-            <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
-              {error}
-            </div>
-          )}
-          <button
-            disabled={busy}
-            className="w-full bg-[#002D1E] disabled:opacity-60 text-white rounded-xl py-3 text-sm font-semibold"
+        {demoMode && (
+          <section
+            aria-label="انتخاب نقش برای ورود سریع"
+            className="bg-white rounded-2xl border border-[#DCE6D3] p-4 sm:p-6 space-y-4"
           >
-            {busy ? "در حال ورود…" : "ورود"}
-          </button>
-        </form>
-        <button
-          onClick={() => setShowBoot((v) => !v)}
-          className="block mx-auto mt-4 text-[11px] text-[#6E7D66] underline"
-        >
-          راه‌اندازی اولیه مدیرعامل
-        </button>
-        {showBoot && (
-          <div className="mt-3 bg-white rounded-2xl border border-[#DCE6D3] p-4 space-y-2">
-            <div className="text-xs font-semibold text-[#002D1E]">
-              فقط برای اولین راه‌اندازی
+            <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-[#DCE6D3] pb-3">
+              <div>
+                <h2 className="text-sm sm:text-base font-bold text-[#002D1E]">
+                  ورود یک‌کلیک با انتخاب نقش
+                </h2>
+                <p className="text-xs text-[#6E7D66] mt-0.5">
+                  برای بررسی سطح دسترسی و امکانات هر بخش، یکی از نقش‌های زیر را انتخاب کنید؛ تمام اطلاعات قابل ویرایش و ثبت هستند.
+                </p>
+              </div>
+              <div className="text-[11px] text-[#6E7D66] font-mono tabular-nums whitespace-nowrap">
+                رمز مشترک حساب‌ها: 123456
+              </div>
             </div>
-            <input
-              value={bootCode}
-              onChange={(e) => setBootCode(e.target.value)}
-              placeholder="کد راه‌اندازی"
-              className="w-full border rounded-xl px-3 py-2.5 text-sm"
-            />
-            <input
-              type="password"
-              value={bootPassword}
-              onChange={(e) => setBootPassword(e.target.value)}
-              placeholder="رمز راه‌اندازی"
-              className="w-full border rounded-xl px-3 py-2.5 text-sm"
-            />
+
+            {error && !showManualForm && (
+              <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-xl px-3.5 py-2.5">
+                {error}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {DEMO_ROLE_PROFILES.map((profile) => {
+                const isThisBusy = busy && busyCode === profile.code;
+                return (
+                  <button
+                    key={profile.code}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => quickLogin(profile)}
+                    className="group text-right rounded-xl border border-[#DCE6D3] bg-[#F7FBF4] hover:bg-white hover:border-[#002D1E] active:scale-[0.99] transition-all duration-150 p-4 min-h-[112px] flex flex-col justify-between gap-2.5 disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#002D1E]"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-bold text-[#002D1E] whitespace-nowrap truncate">
+                          {profile.title}
+                        </span>
+                        <span className="text-[11px] font-mono tabular-nums text-[#6E7D66] shrink-0">
+                          {profile.code}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-[#6E7D66]">
+                        {profile.name} · {locMap[profile.location] || profile.location}
+                      </div>
+                    </div>
+                    <div className="space-y-2">
+                      <p className="text-xs text-[#445140] leading-5 line-clamp-2">
+                        {profile.accessHint}
+                      </p>
+                      <div className="text-xs font-semibold text-[#3F7D4C] group-hover:text-[#002D1E] transition-colors">
+                        {isThisBusy ? "در حال ورود…" : "ورود با این نقش ←"}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="pt-2 border-t border-[#DCE6D3] flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setShowManualForm((v) => !v)}
+                className="text-xs font-medium text-[#445140] hover:text-[#002D1E] underline underline-offset-4 py-2 min-h-[40px]"
+              >
+                {showManualForm
+                  ? "بستن فرم ورود دستی"
+                  : "ورود دستی با کد پرسنلی و رمز عبور"}
+              </button>
+              <span className="text-[11px] text-[#6E7D66]">
+                پس از ورود نیز می‌توانید نقش را در لحظه تغییر دهید
+              </span>
+            </div>
+          </section>
+        )}
+
+        {showManualForm && (
+          <form
+            onSubmit={submit}
+            className="bg-white rounded-2xl border border-[#DCE6D3] p-5 space-y-3.5 max-w-md mx-auto w-full"
+          >
+            <div className="text-sm font-bold text-[#002D1E]">
+              ورود با مشخصات پرسنلی
+            </div>
+            <div>
+              <label className="text-xs text-[#445140]">۱. شعبه / محل فعالیت</label>
+              <select
+                value={location}
+                onChange={(e) => setLocation(e.target.value)}
+                className="mt-1 w-full border border-[#DCE6D3] rounded-xl px-3 py-3 bg-white text-sm min-h-[44px]"
+              >
+                {Object.entries(locMap).map(([k, v]) => (
+                  <option key={k} value={k}>
+                    {v}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="text-xs text-[#445140]">۲. سمت</label>
+              <select
+                value={role}
+                onChange={(e) => setRole(e.target.value)}
+                className="mt-1 w-full border border-[#DCE6D3] rounded-xl px-3 py-3 bg-white text-sm min-h-[44px]"
+              >
+                {(ROLES_BY_LOCATION[location] || ["branch_manager", "cashier", "staff"]).map(
+                  (r) => (
+                    <option key={r} value={r}>
+                      {ROLE_LABELS[r] || r}
+                    </option>
+                  )
+                )}
+              </select>
+            </div>
+            <div>
+              <label className="text-xs text-[#445140]">۳. کد پرسنلی</label>
+              <input
+                value={code}
+                onChange={(e) => setCode(e.target.value)}
+                className="mt-1 w-full border border-[#DCE6D3] rounded-xl px-3 py-3 text-sm min-h-[44px]"
+                placeholder="مثلاً 100 یا 200"
+              />
+            </div>
+            <div>
+              <label className="text-xs text-[#445140]">۴. رمز عبور</label>
+              <input
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="mt-1 w-full border border-[#DCE6D3] rounded-xl px-3 py-3 text-sm min-h-[44px]"
+                placeholder="رمز عبور"
+              />
+            </div>
+            {error && (
+              <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                {error}
+              </div>
+            )}
             <button
-              onClick={async () => {
-                try {
-                  onLogin(await apiBootstrap(bootCode, bootPassword));
-                  setShowBoot(false);
-                } catch {
-                  setError("اطلاعات راه‌اندازی صحیح نیست یا قبلاً استفاده شده است.");
-                }
-              }}
-              className="w-full bg-[#445140] text-white rounded-xl py-2.5 text-xs"
+              disabled={busy}
+              className="w-full bg-[#002D1E] disabled:opacity-60 text-white rounded-xl py-3 text-sm font-semibold min-h-[46px]"
             >
-              ایجاد مدیرعامل
+              {busy ? "در حال ورود…" : "ورود به سامانه"}
             </button>
-          </div>
+          </form>
+        )}
+
+        {SHOW_DEV_TOOLS && (
+          <>
+            <button
+              onClick={() => setShowBoot((v) => !v)}
+              className="block mx-auto mt-2 text-[11px] text-[#6E7D66] underline"
+            >
+              راه‌اندازی اولیه مدیرعامل
+            </button>
+            {showBoot && (
+              <div className="mt-3 bg-white rounded-2xl border border-[#DCE6D3] p-4 space-y-2 max-w-md mx-auto">
+                <div className="text-xs font-semibold text-[#002D1E]">
+                  فقط برای اولین راه‌اندازی
+                </div>
+                <input
+                  value={bootCode}
+                  onChange={(e) => setBootCode(e.target.value)}
+                  placeholder="کد راه‌اندازی"
+                  className="w-full border rounded-xl px-3 py-2.5 text-sm"
+                />
+                <input
+                  type="password"
+                  value={bootPassword}
+                  onChange={(e) => setBootPassword(e.target.value)}
+                  placeholder="رمز راه‌اندازی"
+                  className="w-full border rounded-xl px-3 py-2.5 text-sm"
+                />
+                <button
+                  onClick={async () => {
+                    try {
+                      onLogin(await apiBootstrap(bootCode, bootPassword));
+                      setShowBoot(false);
+                    } catch {
+                      setError("اطلاعات راه‌اندازی صحیح نیست یا قبلاً استفاده شده است.");
+                    }
+                  }}
+                  className="w-full bg-[#445140] text-white rounded-xl py-2.5 text-xs"
+                >
+                  ایجاد مدیرعامل
+                </button>
+              </div>
+            )}
+          </>
         )}
       </div>
     </div>
@@ -6250,179 +6387,83 @@ function ReportsPanel({
   );
 }
 
-/* --------------------- پنل خروجی و ایرادات رفع‌شده لیارا --------------------- */
+/* ---------------- راهنمای استقرار یکپارچه گیت‌هاب روی لیارا ---------------- */
 function LiaraExportPanel() {
-  const [selectedFile, setSelectedFile] = useState<string>("server.js");
-  const [content, setContent] = useState<string>("");
-  const [loadingFile, setLoadingFile] = useState(false);
-  const [copied, setCopied] = useState(false);
-
-  const loadFile = useCallback(async (target: string) => {
-    setSelectedFile(target);
-    setLoadingFile(true);
-    setCopied(false);
+  const [copiedKey, setCopiedKey] = useState("");
+  const copyText = async (key: string, text: string) => {
     try {
-      const d = await api(`/api/liara/export/${encodeURIComponent(target)}`);
-      setContent(d.content || "");
-    } catch {
-      setContent("// خطا در دریافت فایل خروجی");
-    } finally {
-      setLoadingFile(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    loadFile("server.js");
-  }, [loadFile]);
-
-  const downloadCurrent = () => {
-    const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = selectedFile;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const copyCurrent = async () => {
-    try {
-      await navigator.clipboard.writeText(content);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 3000);
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(""), 2500);
     } catch {
       // ignore
     }
   };
 
+  const liaraConfigText = `{
+  "platform": "node",
+  "port": 3000,
+  "node": {
+    "version": "22",
+    "mirror": true
+  }
+}`;
+
   return (
     <div className="space-y-3">
-      {/* باکس اصلی دانلود مستقیم فایل‌های ZIP برای «استقرار جدید» در لیارا */}
-      <div className="bg-[#002D1E] text-white rounded-2xl p-4 space-y-3 shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="font-bold text-sm flex items-center gap-2">
-            <Download size={18} className="text-[#86EFAC]" />
-            فایل‌های ZIP آمادهٔ آپلود مستقیم در «استقرار جدید» لیارا (نسخهٔ جامع B2B)
-          </div>
-          <span className="text-[11px] bg-white/15 px-2.5 py-1 rounded-lg">
-            ساختار استاندارد ریشهٔ ZIP لیارا (بدون پوشهٔ اضافی)
-          </span>
+      <div className="bg-white rounded-2xl border border-[#DCE6D3] p-4 sm:p-5 space-y-4">
+        <div className="space-y-1">
+          <h2 className="text-sm font-bold text-[#002D1E]">
+            استقرار یکپارچه از GitHub روی لیارا (تک‌برنامه)
+          </h2>
+          <p className="text-xs text-[#6E7D66] leading-6">
+            فرانت‌اند و بک‌اند اکنون یک اپلیکیشن واحد Node.js هستند؛ نیازی به ساخت یا آپلود فایل‌های ZIP جداگانه نیست.
+            هر تغییری که به مخزن GitHub خود Push کنید، به‌صورت مستقیم روی یک برنامهٔ لیارا بیلد و اجرا می‌شود.
+          </p>
         </div>
 
-        <p className="text-xs text-[#DCE6D3] leading-6">
-          هر دو فایل زیر شامل تمامی قابلیت‌های جدید (انبارگردانی سریع، ثبت ضایعات، تعدیل بارگیری و کسری تحویل، پیشنهاد هوشمند سفارش، چاپ حواله، گزارش اکسل و شخصی‌سازی برند و شعبه‌ها) هستند:
-        </p>
+        <ol className="text-xs text-[#445140] space-y-2 list-decimal pr-5 leading-6">
+          <li>پروژه را روی یک مخزن GitHub همگام‌سازی کنید (فایل <span className="font-mono">liara.json</span> در ریشه قرار دارد).</li>
+          <li>در پنل لیارا یک برنامهٔ <b>Node.js</b> بسازید و مخزن GitHub را به آن متصل کنید.</li>
+          <li>پورت برنامه را روی <span className="font-mono tabular-nums">3000</span> بگذارید (از طریق <span className="font-mono">liara.json</span> تنظیم شده است).</li>
+          <li>
+            اگر می‌خواهید در محیط لیارا هم دیتای نمونهٔ دمو و تغییر سریع نقش فعال باشد، متغیر محیطی{" "}
+            <span className="font-mono">ALLOW_DEMO_RESET=true</span> را اضافه کنید.
+          </li>
+        </ol>
 
         <div className="grid sm:grid-cols-2 gap-3 pt-1">
-          <div className="bg-white/10 border border-white/20 rounded-xl p-3.5 flex flex-col justify-between gap-3">
-            <div>
-              <div className="font-bold text-xs text-[#86EFAC] mb-1">
-                ۱. فایل ZIP بک‌اند (Node.js — نسخه v13.11 + مالی، منابع انسانی و بازیابی هوشمند دیتابیس)
-              </div>
-              <div className="text-[11px] text-[#EAF6F3]/90 leading-5">
-                شامل فقط <span className="font-mono">package.json</span>،{" "}
-                <span className="font-mono">package-lock.json</span> (نسخهٔ سراسری v2 سازگار با تمام نسخه‌های Node لیارا) و{" "}
-                <span className="font-mono">server.js</span> با دسترسی‌های پیشرفته مالی، حقوق و دستمزد، پیامک چندبخشی و حفظ کامل دیتابیس قبلی.
-              </div>
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <a
-                href="/api/liara/zip/boteh-backend.zip?v=13.11"
-                download="boteh-backend.zip"
-                className="w-full inline-flex items-center justify-center gap-2 bg-[#3F7D4C] hover:bg-[#356B40] text-white font-semibold rounded-xl py-2.5 px-3 text-xs transition"
+          <div className="rounded-xl bg-[#F7FBF4] border border-[#DCE6D3] p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#002D1E]">تنظیمات liara.json</span>
+              <button
+                type="button"
+                onClick={() => copyText("liara", liaraConfigText)}
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-[#002D1E] hover:underline"
               >
-                <Download size={15} />
-                دانلود ZIP بک‌اند (boteh-backend.zip)
-              </a>
-              <a
-                href="/api/liara/zip/boteh-backend-nolock.zip?v=13.11"
-                download="boteh-backend-nolock.zip"
-                className="w-full inline-flex items-center justify-center gap-1.5 bg-white/10 hover:bg-white/20 text-[#DCE6D3] border border-white/20 font-medium rounded-xl py-1.5 px-3 text-[11px] transition"
-              >
-                <Download size={13} />
-                نسخهٔ جایگزین بدون lockfile (در صورت خطای npm ci)
-              </a>
+                <Copy size={12} />
+                {copiedKey === "liara" ? "کپی شد" : "کپی"}
+              </button>
             </div>
+            <pre dir="ltr" className="text-[11px] font-mono text-[#002D1E] overflow-x-auto leading-5">
+              {liaraConfigText}
+            </pre>
           </div>
 
-          <div className="bg-white/10 border border-white/20 rounded-xl p-3.5 flex flex-col justify-between gap-3">
-            <div>
-              <div className="font-bold text-xs text-[#86EFAC] mb-1">
-                ۲. فایل ZIP فرانت‌اند (Static — نسخه v12.21 بدون CDN)
+          <div className="rounded-xl bg-[#F7FBF4] border border-[#DCE6D3] p-3 space-y-2">
+            <div className="text-xs font-semibold text-[#002D1E]">دستورات خودکار بیلد و اجرا</div>
+            <div dir="ltr" className="space-y-1.5 text-[11px] font-mono text-[#002D1E]">
+              <div>
+                <span className="text-[#6E7D66]">Build:</span> npm run build
               </div>
-              <div className="text-[11px] text-[#EAF6F3]/90 leading-5">
-                شامل <span className="font-mono">index.html</span> (کامپایل‌شده و مستقل از CDN)،{" "}
-                <span className="font-mono">sw.js</span>،{" "}
-                <span className="font-mono">manifest.webmanifest</span> و آیکون‌های لوگوی جدید در ریشهٔ ZIP (برای پروژهٔ <span className="font-mono">boutehapp.ir</span>).
+              <div>
+                <span className="text-[#6E7D66]">Start:</span> npm start
+              </div>
+              <div>
+                <span className="text-[#6E7D66]">Health:</span> /api/health
               </div>
             </div>
-            <a
-              href="/api/liara/zip/boteh-frontend.zip?v=12.21"
-              download="boteh-frontend.zip"
-              className="w-full inline-flex items-center justify-center gap-2 bg-white text-[#002D1E] hover:bg-[#EAF6F3] font-semibold rounded-xl py-2.5 px-3 text-xs transition"
-            >
-              <Download size={15} />
-              دانلود ZIP فرانت (boteh-frontend.zip)
-            </a>
           </div>
-        </div>
-      </div>
-
-      {/* باکس مشاهده و دانلود تک‌فایل‌ها */}
-      <div className="bg-white rounded-2xl border border-[#DCE6D3] p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="font-semibold text-sm text-[#002D1E] flex items-center gap-1.5">
-            <FileCode size={16} />
-            مشاهده یا دانلود تک‌فایل‌های داخل ZIP
-          </div>
-          <div className="flex gap-1.5">
-            <button
-              onClick={copyCurrent}
-              className="inline-flex items-center gap-1 bg-white border border-[#DCE6D3] text-[#002D1E] rounded-lg px-3 py-1.5 text-xs font-medium"
-            >
-              <Copy size={13} />
-              {copied ? "کپی شد!" : "کپی کل کد"}
-            </button>
-            <button
-              onClick={downloadCurrent}
-              className="inline-flex items-center gap-1 bg-[#002D1E] text-white rounded-lg px-3 py-1.5 text-xs font-medium"
-            >
-              <Download size={13} />
-              دانلود {selectedFile}
-            </button>
-          </div>
-        </div>
-
-        <div className="flex gap-1.5 flex-wrap">
-          {[
-            ["server.js", "بک‌اند: server.js (v13.11)"],
-            ["index.html", "فرانت بیلدشده (بدون CDN): index.html (v12.21)"],
-            ["index.source.html", "سورس فرانت: src/index.source.html"],
-            ["sw.js", "سرویس‌ورکر: sw.js"],
-            ["package.json", "بک‌اند: package.json"],
-            [".env.example", "بک‌اند: .env.example"],
-          ].map(([file, label]) => (
-            <button
-              key={file}
-              onClick={() => loadFile(file)}
-              className={`rounded-xl px-3 py-2 text-xs border ${
-                selectedFile === file
-                  ? "bg-[#002D1E] text-white border-[#002D1E]"
-                  : "bg-[#F7FBF4] text-[#445140] border-[#DCE6D3]"
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-
-        <div className="relative">
-          <pre
-            dir="ltr"
-            className="bg-[#0F1E19] text-[#EAF6F3] rounded-xl p-3 text-[11px] font-mono overflow-auto max-h-96 leading-5"
-          >
-            {loadingFile ? "در حال بارگذاری فایل..." : content}
-          </pre>
         </div>
       </div>
     </div>
@@ -6441,15 +6482,23 @@ export default function App() {
   const [financeInitialTab, setFinanceInitialTab] = useState<FinanceTabId | undefined>(undefined);
   const [livePayrollTotal, setLivePayrollTotal] = useState<number | null>(null);
   const [inventory, setInventory] = useState<any[]>([]);
-  const [hrData, setHrData] = useState<HrStateData>(() => resolveHrState(cacheGet("hr:data")));
+  const [hrData, setHrData] = useState<HrStateData>(() => {
+    const cached = cacheGet("hr:data");
+    return cached ? resolveHrState(cached) : buildDemoHrState();
+  });
   const [financeData, setFinanceData] = useState<FinanceStateData>(() =>
     resolveFinanceState(cacheGet("finance:data"))
   );
   const [catalogMeta, setCatalogMeta] = useState<{ categories: string[]; units: string[] }>({
-    categories: DEFAULT_CATEGORY_ORDER,
-    units: DEFAULT_UNITS,
+    categories: DEMO_CATEGORIES,
+    units: DEMO_UNITS,
   });
   const [brandConfig, setBrandConfig] = useState<BrandConfig>(DEFAULT_BRAND_CONFIG);
+  const [demoMode, setDemoMode] = useState<boolean>(!IS_PRODUCTION_BUILD);
+  const [switchingCode, setSwitchingCode] = useState<string>("");
+  const [confirmDemoReset, setConfirmDemoReset] = useState<boolean>(false);
+  const [resettingDemo, setResettingDemo] = useState<boolean>(false);
+  const [demoToast, setDemoToast] = useState<string>("");
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem(KEY_DARK_MODE);
@@ -6485,10 +6534,15 @@ export default function App() {
   const [hasLoaded, setHasLoaded] = useState(false);
   const [qtyDrafts, setQtyDrafts] = useState<Record<string, number>>({});
 
-  // همگام‌سازی جدول LOCATIONS با شعبه‌های پویا در brandConfig و دارک‌مود پیش‌فرض
+  // همگام‌سازی جدول LOCATIONS، عنوان مرورگر و دارک‌مود پیش‌فرض با brandConfig
   useEffect(() => {
     if (brandConfig?.locations) {
       Object.assign(LOCATIONS, brandConfig.locations);
+    }
+    if (typeof document !== "undefined") {
+      const bn = brandConfig?.brandName || DEMO_BRAND_CONFIG.brandName;
+      const tg = brandConfig?.tagline || DEMO_BRAND_CONFIG.tagline;
+      document.title = `${bn} | ${tg}`;
     }
     try {
       if (localStorage.getItem(KEY_DARK_MODE) === null && brandConfig?.defaultDarkMode) {
@@ -6735,19 +6789,19 @@ export default function App() {
 
   useEffect(() => {
     (async () => {
+      try {
+        const pub = await apiPublicBrand();
+        if (pub?.brandConfig) {
+          setBrandConfig({ ...DEFAULT_BRAND_CONFIG, ...pub.brandConfig });
+        }
+        if (typeof pub?.demoMode === "boolean") {
+          setDemoMode(pub.demoMode);
+        }
+      } catch {
+        // fallback to defaults
+      }
       if (!getAuthToken()) {
-        if (IS_PRODUCTION_BUILD) {
-          setChecking(false);
-          return;
-        }
-        try {
-          const u = await apiLogin("100", "123456", "ceo", "central");
-          setIdentity(u);
-        } catch {
-          // fallback to login screen
-        } finally {
-          setChecking(false);
-        }
+        setChecking(false);
         return;
       }
       try {
@@ -6784,14 +6838,64 @@ export default function App() {
     setQtyDrafts({});
   };
 
-  const switchRoleQuick = async (loc: string, rl: string, cd: string) => {
+  const showTransientToast = useCallback((msg: string) => {
+    setDemoToast(msg);
+    setTimeout(() => {
+      setDemoToast((curr) => (curr === msg ? "" : curr));
+    }, 3200);
+  }, []);
+
+  const switchRoleQuick = async (
+    loc: string,
+    rl: string,
+    cd: string,
+    label?: string
+  ) => {
+    if (switchingCode) return;
+    setSwitchingCode(cd);
     try {
       const u = await apiLogin(cd, "123456", rl, loc);
       setIdentity(u);
       setHasLoaded(false);
       setQtyDrafts({});
+      if (rl === "cashier" && department === "hr") {
+        setDepartment("portal");
+      }
+      if (rl === "staff" && department === "finance") {
+        setDepartment("portal");
+      }
+      if (label) {
+        showTransientToast(`نقش فعال به «${label}» تغییر یافت.`);
+      }
     } catch {
-      // ignore
+      showTransientToast("تغییر نقش انجام نشد. اتصال اینترنت را بررسی کنید.");
+    } finally {
+      setSwitchingCode("");
+    }
+  };
+
+  const handleResetDemoData = async () => {
+    if (resettingDemo) return;
+    setResettingDemo(true);
+    try {
+      await apiDemoReset();
+      try {
+        Object.keys(localStorage)
+          .filter((k) => k.startsWith(CACHE_PREFIX) || k === SYNC_QUEUE_KEY)
+          .forEach((k) => localStorage.removeItem(k));
+      } catch {
+        // ignore
+      }
+      setQtyDrafts({});
+      setConfirmDemoReset(false);
+      setBrandConfig(DEMO_BRAND_CONFIG);
+      setHasLoaded(false);
+      await load();
+      showTransientToast("داده‌های نمونه به حالت اولیه بازگردانده شدند.");
+    } catch {
+      showTransientToast("بازنشانی داده‌های نمونه با خطا مواجه شد.");
+    } finally {
+      setResettingDemo(false);
     }
   };
 
@@ -7140,7 +7244,7 @@ export default function App() {
       : []),
     ...(isCEO || isBranchManager ? [{ id: "users", label: "کاربران" }] : []),
     ...(isCEO || isBranchManager ? [{ id: "settings", label: "تنظیمات و برند" }] : []),
-    ...(!IS_PRODUCTION_BUILD ? [{ id: "liara", label: "فایل‌های ZIP لیارا" }] : []),
+    ...(SHOW_DEV_TOOLS ? [{ id: "liara", label: "فایل‌های استقرار" }] : []),
   ];
 
   if (checking)
@@ -7158,7 +7262,12 @@ export default function App() {
     return (
       <>
         <ThemeStyleInjector brandConfig={brandConfig} darkMode={darkMode} />
-        <Login onLogin={setIdentity} brandConfig={brandConfig} darkMode={darkMode} />
+        <Login
+          onLogin={setIdentity}
+          brandConfig={brandConfig}
+          darkMode={darkMode}
+          demoMode={demoMode}
+        />
       </>
     );
   const isBranch = identity.location.startsWith("branch");
@@ -7171,71 +7280,86 @@ export default function App() {
       dir="rtl"
     >
       <ThemeStyleInjector brandConfig={brandConfig} darkMode={darkMode} />
+      {demoToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-4 left-4 right-4 sm:left-auto sm:right-5 sm:max-w-sm z-50 bg-[#002D1E] text-white text-xs font-medium px-4 py-3 rounded-xl shadow-lg border border-white/15 flex items-center justify-between gap-3"
+        >
+          <span>{demoToast}</span>
+          <button
+            type="button"
+            onClick={() => setDemoToast("")}
+            aria-label="بستن اعلان"
+            className="text-white/75 hover:text-white shrink-0"
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
       <header className="sticky top-0 z-20 bg-[#EAF6F3]/95 backdrop-blur border-b border-[#DCE6D3]">
-        {!IS_PRODUCTION_BUILD && (
-          <div className="bg-[#002D1E] text-white px-3 py-1.5 text-[11px]">
-            <div className="max-w-3xl mx-auto flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="opacity-85">دانلود مستقیم ZIP استقرار لیارا:</span>
-                <a
-                  href="/api/liara/zip/boteh-backend.zip?v=13.11"
-                  download="boteh-backend.zip"
-                  className="inline-flex items-center gap-1 bg-[#3F7D4C] hover:bg-[#356B40] text-white font-semibold px-2.5 py-0.5 rounded"
-                >
-                  <Download size={11} />
-                  ZIP بک‌اند (v13.11)
-                </a>
-                <a
-                  href="/api/liara/zip/boteh-frontend.zip?v=12.21"
-                  download="boteh-frontend.zip"
-                  className="inline-flex items-center gap-1 bg-white text-[#002D1E] hover:bg-[#EAF6F3] font-semibold px-2.5 py-0.5 rounded"
-                >
-                  <Download size={11} />
-                  ZIP فرانت (v12.21)
-                </a>
+        {demoMode && (
+          <div className="bg-[#002D1E] text-white px-2.5 sm:px-4 py-1.5 text-[11px]">
+            <div className="max-w-7xl mx-auto flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar min-w-0 py-0.5">
+                <span className="text-white/70 whitespace-nowrap shrink-0 ml-1 hidden sm:inline">
+                  تغییر نقش:
+                </span>
+                {DEMO_ROLE_PROFILES.map((p) => {
+                  const isCurrent = identity.code === p.code;
+                  const isSwitching = switchingCode === p.code;
+                  return (
+                    <button
+                      key={p.code}
+                      type="button"
+                      disabled={Boolean(switchingCode)}
+                      onClick={() =>
+                        switchRoleQuick(p.location, p.role, p.code, p.shortLabel)
+                      }
+                      className={`px-2.5 py-1 rounded-lg whitespace-nowrap shrink-0 transition-colors min-h-[30px] ${
+                        isCurrent
+                          ? "bg-[#3F7D4C] text-white font-semibold"
+                          : "bg-white/10 text-white/90 hover:bg-white/20"
+                      }`}
+                    >
+                      {isSwitching ? "…" : p.shortLabel}
+                    </button>
+                  );
+                })}
               </div>
-              <div className="flex flex-wrap items-center gap-1">
-                <span className="opacity-75">نقش:</span>
-                <button
-                  onClick={() => switchRoleQuick("central", "ceo", "100")}
-                  className={`px-2 py-0.5 rounded ${
-                    identity.code === "100"
-                      ? "bg-[#3F7D4C] text-white font-semibold"
-                      : "bg-white/10 hover:bg-white/20"
-                  }`}
-                >
-                  مدیرعامل
-                </button>
-                <button
-                  onClick={() => switchRoleQuick("branch1", "branch_manager", "200")}
-                  className={`px-2 py-0.5 rounded ${
-                    identity.code === "200"
-                      ? "bg-[#3F7D4C] text-white font-semibold"
-                      : "bg-white/10 hover:bg-white/20"
-                  }`}
-                >
-                  سرپرست شعبه ۱
-                </button>
-                <button
-                  onClick={() => switchRoleQuick("branch1", "staff", "201")}
-                  className={`px-2 py-0.5 rounded ${
-                    identity.code === "201"
-                      ? "bg-[#3F7D4C] text-white font-semibold"
-                      : "bg-white/10 hover:bg-white/20"
-                  }`}
-                >
-                  کارمند شعبه ۱
-                </button>
-                <button
-                  onClick={() => switchRoleQuick("central", "staff", "300")}
-                  className={`px-2 py-0.5 rounded ${
-                    identity.code === "300"
-                      ? "bg-[#3F7D4C] text-white font-semibold"
-                      : "bg-white/10 hover:bg-white/20"
-                  }`}
-                >
-                  مسئول مرکزی
-                </button>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                {!confirmDemoReset ? (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDemoReset(true)}
+                    title="بازگردانی تمام اطلاعات نمونه به حالت اولیه"
+                    className="inline-flex items-center gap-1 bg-white/10 hover:bg-white/20 text-white px-2.5 py-1 rounded-lg whitespace-nowrap shrink-0 min-h-[30px] transition-colors"
+                  >
+                    <RefreshCw size={11} className="shrink-0" />
+                    <span className="hidden sm:inline">بازنشانی دمو</span>
+                    <span className="sm:hidden">بازنشانی</span>
+                  </button>
+                ) : (
+                  <div className="flex items-center gap-1 bg-white/15 px-2 py-0.5 rounded-lg whitespace-nowrap shrink-0">
+                    <span className="text-[10px] hidden sm:inline">بازنشانی شود؟</span>
+                    <button
+                      type="button"
+                      disabled={resettingDemo}
+                      onClick={handleResetDemoData}
+                      className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold px-2 py-0.5 rounded text-[10px]"
+                    >
+                      {resettingDemo ? "…" : "تأیید"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDemoReset(false)}
+                      className="bg-white/15 hover:bg-white/25 text-white px-1.5 py-0.5 rounded text-[10px]"
+                    >
+                      انصراف
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -7290,11 +7414,11 @@ export default function App() {
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <PWAInstallButton compact className="hidden sm:inline-flex" />
             <div className="text-lg sm:text-xl text-[#002D1E]" style={{ fontFamily: "Lalezar" }}>
-              {brandConfig.brandName || "بوته"}
+              {brandConfig.brandName || "تراز"}
             </div>
             <img
               src={activeLogoUrl}
-              alt={`لوگوی ${brandConfig.brandName || "بوته"}`}
+              alt={`لوگوی ${brandConfig.brandName || "تراز"}`}
               className="boteh-logo-img w-8 h-8 sm:w-9 sm:h-9 object-contain rounded-lg"
             />
             <button
@@ -7350,7 +7474,7 @@ export default function App() {
         (activeFeatures.showHrDepartment !== false ||
           activeFeatures.showFinanceDepartment !== false) ? (
           <ExecutiveDashboard
-            brandName={brandConfig.brandName || "بوته"}
+            brandName={brandConfig.brandName || "تراز"}
             identity={identity}
             inventory={liveInventory}
             orders={liveOrders}
@@ -7388,7 +7512,7 @@ export default function App() {
             onSaveHrData={saveHrData}
             identity={identity}
             activeLocation={activeLocation}
-            brandName={brandConfig.brandName || "بوته"}
+            brandName={brandConfig.brandName || "تراز"}
             tagline={brandConfig.tagline}
             logoUrl={activeLogoUrl}
             roleLabel={ROLE_LABELS[identity.role] || identity.role}
@@ -7443,7 +7567,7 @@ export default function App() {
             identity={identity}
             roleLabel={ROLE_LABELS[identity.role] || identity.role}
             locationsMap={activeLocationsMap}
-            brandName={brandConfig.brandName || "بوته"}
+            brandName={brandConfig.brandName || "تراز"}
             tagline={brandConfig.tagline}
             logoUrl={activeLogoUrl}
             darkMode={darkMode}
@@ -7456,7 +7580,7 @@ export default function App() {
         ) : (
           <div className="lg:flex lg:items-start lg:gap-5">
             <DesktopSidebar
-              brandName={brandConfig.brandName || "بوته"}
+              brandName={brandConfig.brandName || "تراز"}
               tagline={brandConfig.tagline}
               logoUrl={activeLogoUrl}
               identity={identity}
@@ -7581,7 +7705,7 @@ export default function App() {
                 categories={catalogMeta.categories}
                 identity={identity}
                 activeLocation={activeLocation}
-                brandName={brandConfig.brandName || "بوته"}
+                brandName={brandConfig.brandName || "تراز"}
                 logoUrl={activeLogoUrl}
                 features={activeFeatures}
                 suggestions={suggestions}

@@ -13,6 +13,7 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: [
+          'brand-logo.svg',
           'apple-touch-icon.png',
           'pwa-192x192.png',
           'pwa-512x512.png',
@@ -20,13 +21,13 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'بوته | سامانه مدیریت انبار، مالی و منابع انسانی',
-          short_name: 'بوته',
-          description: 'سامانه یکپارچه مدیریت انبار، سفارش‌های مرکزی، منابع انسانی و مالی شعب بوته با پشتیبانی آفلاین',
+          name: 'تراز | سامانه یکپارچه مدیریت شعب',
+          short_name: 'تراز',
+          description: 'سامانه یکپارچه مدیریت انبار، سفارش‌های مرکزی، منابع انسانی و مالی شعب با پشتیبانی آفلاین',
           lang: 'fa',
           dir: 'rtl',
-          theme_color: '#002D1E',
-          background_color: '#EAF6F3',
+          theme_color: '#2C1810',
+          background_color: '#F5EFEA',
           display: 'standalone',
           start_url: '/',
           scope: '/',
@@ -109,8 +110,8 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const distDir = path.resolve(import.meta.dirname, 'dist');
+          const srcAssets = path.resolve(import.meta.dirname, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
@@ -120,7 +121,7 @@ export default defineConfig(() => {
     ],
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(import.meta.dirname, '.'),
       },
     },
     server: {

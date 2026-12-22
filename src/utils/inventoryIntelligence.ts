@@ -8,9 +8,13 @@ import { InventoryItem, OrderRecord } from "./botehLogic";
 
 export const PERISHABLE_CATEGORIES = new Set<string>([
   "شیر",
+  "لبنیات و شیر",
   "میوه تازه",
+  "میوه و سبزیجات تازه",
   "مایه‌های آماده",
+  "مواد آشپزخانه و پروتئین",
   "کیک و شیرینی",
+  "کیک و دسر",
   "جلاتو",
   "سوربتو",
   "بستنی سنتی",
